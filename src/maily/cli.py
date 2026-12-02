@@ -1,0 +1,202 @@
+"""Click command surface; --json is suitable for agent subprocess calls."""
+import functools
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import click
+
+from .api import Mail, MailError
+from .cache import Cache
+
+
+def guarded(fn):
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (MailError, ValueError, OSError) as exc:
+            ctx = click.get_current_context()
+            if ctx.obj and ctx.obj.get("json"):
+                click.echo(json.dumps({"error": str(exc)}))
+                ctx.exit(1)
+            raise click.ClickException(str(exc)) from exc
+    return wrapped
+
+
+def output(ctx, value):
+    if ctx.obj["json"]:
+        click.echo(json.dumps(value, ensure_ascii=False))
+    elif isinstance(value, list):
+        for row in value:
+            click.echo("  ".join(f"{k}={str(v).replace(chr(10), ' ')}" for k, v in row.items()))
+    elif "body" in value:
+        click.echo(f"Subject: {value['subject']}\nFrom: {value['sender']}\nTo: {', '.join(value['to'])}\n\n{value['body']}")
+    else:
+        click.echo(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+@click.group()
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON results (and runtime errors).")
+@click.option("--no-cache", is_flag=True, help="Bypass metadata cache.")
+@click.option("--timeout", default=60, type=click.IntRange(1), show_default=True)
+@click.version_option("0.1.0")
+@click.pass_context
+def cli(ctx, as_json, no_cache, timeout):
+    """Local Mac Mail access via AppleScript. Global options precede commands."""
+    ctx.obj = {"mail": Mail(cache=not no_cache, timeout=timeout), "json": as_json}
+
+
+@cli.command()
+@click.pass_context
+@guarded
+def accounts(ctx):
+    """List account IDs, names, and addresses."""
+    output(ctx, ctx.obj["mail"].accounts())
+
+
+@cli.command()
+@click.option("--account", default=None, help="Account ID; empty string selects On My Mac.")
+@click.pass_context
+@guarded
+def mailboxes(ctx, account):
+    """Recursively list mailboxes and unread counts."""
+    output(ctx, ctx.obj["mail"].mailboxes(account))
+
+
+def location(fn):
+    fn = click.option("--mailbox", "-m", required=True, help="Encoded path from mailboxes output.")(fn)
+    return click.option("--account", "-a", required=True, help="Account ID; empty string for On My Mac.")(fn)
+
+
+def listing(fn):
+    for name, opts in (
+        ("limit", {"default": 50, "type": click.IntRange(1, 1000)}),
+        ("offset", {"default": 0, "type": click.IntRange(0)}),
+        ("subject", {}), ("sender", {}),
+        ("after", {"help": "Inclusive YYYY-MM-DD, local time."}),
+        ("before", {"help": "Exclusive YYYY-MM-DD, local time."}),
+        ("unread", {"is_flag": True}),
+    ):
+        fn = click.option("--" + name, **opts)(fn)
+    return location(fn)
+
+
+@cli.command()
+@listing
+@click.pass_context
+@guarded
+def messages(ctx, **kwargs):
+    """List or search one mailbox, with bounded output in Mail's native order."""
+    output(ctx, ctx.obj["mail"].messages(**kwargs))
+
+
+@cli.command()
+@location
+@click.argument("message_id", type=click.IntRange(1))
+@click.pass_context
+@guarded
+def read(ctx, **kwargs):
+    """Read a message's text body and recipients."""
+    output(ctx, ctx.obj["mail"].read(**kwargs))
+
+
+@cli.command("mark-read")
+@location
+@click.argument("message_id", type=click.IntRange(1))
+@click.option("--read/--unread", default=True)
+@click.pass_context
+@guarded
+def mark_read(ctx, **kwargs):
+    """Set a message's read status."""
+    output(ctx, ctx.obj["mail"].mark_read(**kwargs))
+
+
+@cli.command()
+@location
+@click.argument("message_id", type=click.IntRange(1))
+@click.option("--flagged/--unflagged", default=True)
+@click.pass_context
+@guarded
+def flag(ctx, **kwargs):
+    """Set a message's flagged status."""
+    output(ctx, ctx.obj["mail"].flag(**kwargs))
+
+
+@cli.command()
+@location
+@click.argument("message_id", type=click.IntRange(1))
+@click.option("--destination", required=True)
+@click.option("--destination-account", default=None)
+@click.pass_context
+@guarded
+def move(ctx, **kwargs):
+    """Move a message. Refresh the destination to get its current ID."""
+    output(ctx, ctx.obj["mail"].move(**kwargs))
+
+
+@cli.command()
+@click.option("--to", multiple=True, required=True)
+@click.option("--cc", multiple=True)
+@click.option("--bcc", multiple=True)
+@click.option("--sender")
+@click.option("--subject", required=True)
+@click.option("--body", help="Plain text body; mutually exclusive with --body-file.")
+@click.option("--body-file", type=click.File("r", encoding="utf-8"), help="UTF-8 file, or - for stdin.")
+@click.pass_context
+@guarded
+def send(ctx, body, body_file, **kwargs):
+    """Send an email immediately through Mail.app."""
+    if (body is None) == (body_file is None):
+        raise ValueError("Specify exactly one of --body and --body-file")
+    output(ctx, ctx.obj["mail"].send(body=body if body is not None else body_file.read(), **kwargs))
+
+
+@cli.command("clear-cache")
+@click.pass_context
+@guarded
+def clear_cache(ctx):
+    """Remove cached metadata."""
+    Cache().clear()
+    output(ctx, {"cleared": True})
+
+
+@cli.command()
+@listing
+@click.pass_context
+@guarded
+def pick(ctx, **kwargs):
+    """Fuzzy-pick a message; bat previews metadata. Non-TTY: plain listing."""
+    rows = ctx.obj["mail"].messages(**kwargs)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        output(ctx, rows)
+        return
+    if not shutil.which("fzf"):
+        raise ValueError("Install fzf for interactive picking (brew install fzf bat)")
+    if not rows:
+        output(ctx, [])
+        return
+    with tempfile.TemporaryDirectory(prefix="maily-") as directory:
+        lines = []
+        for i, row in enumerate(rows):
+            Path(directory, f"{i}.txt").write_text(json.dumps(row, ensure_ascii=False, indent=2))
+            title = f"{row['sender']}  {row['subject']}".replace("\n", " ").replace("\r", " ").replace("\t", " ").replace("\x1b", "")
+            lines.append(f"{i}\t{title}")
+        viewer = "bat --color=always --style=plain" if shutil.which("bat") else "cat"
+        result = subprocess.run(["fzf", "--delimiter=\t", "--with-nth=2..", "--preview",
+                                 f'{viewer} {shlex.quote(directory)}/{{1}}.txt'],
+                                input="\n".join(lines), text=True, stdout=subprocess.PIPE)
+        if result.returncode in (1, 130):
+            return
+        if result.returncode:
+            raise ValueError("fzf failed")
+        row = rows[int(result.stdout.split("\t", 1)[0])]
+        output(ctx, ctx.obj["mail"].read(kwargs["account"], kwargs["mailbox"], row["id"]))
+
+
+if __name__ == "__main__":
+    cli()

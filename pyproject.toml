@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maily"
+version = "0.1.0"
+description = "Local Apple Mail access for agents and humans"
+requires-python = ">=3.12"
+dependencies = ["click>=8.1,<9"]
+
+[project.scripts]
+maily = "maily.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]

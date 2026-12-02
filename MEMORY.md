@@ -1,0 +1,107 @@
+# Maily project memory
+
+Updated: 2026-12-02.
+
+## Purpose and scope
+
+Maily provides agentic access to local macOS Mail.app through a synchronous
+Python API and a Click CLI. The requested reference is memo's Notes/Reminders
+integration: Python, `osascript`, application AppleScript dictionaries, a JSON
+metadata cache, and optional fzf/bat selection. See [DESIGN.md](DESIGN.md) for
+the reference architecture and [README.md](README.md) for user documentation.
+
+Use Mail.app automation rather than reading its database or introducing an
+IMAP/SMTP integration. This initial version is text-first: no attachment
+upload/download, rich HTML rendering, or HTTP service.
+
+## Implementation map
+
+- `pyproject.toml`: package version 0.1.0; Python >=3.12; Click >=8.1,<9.
+  Console entry point: `maily.cli:cli`.
+- `bin/maily`: checkout entry point, adding `src` to Python's import path.
+- `src/maily/api.py`: public `Mail` API, mailbox path encoding, message
+  selection, filtering, read/status/move/send operations.
+- `src/maily/bridge.py`: AppleScript generation helpers and `osascript -`
+  subprocess transport. Foundation JSON serialization preserves multiline and
+  quoted content. No shell interpolation. Default operation timeout: 60 seconds.
+- `src/maily/cache.py`: atomic JSON metadata cache, default 300-second TTL,
+  under `~/.cache/maily`; new directories 0700, files 0600.
+- `src/maily/cli.py`: Click commands, JSON output, optional fzf metadata
+  preview with bat or cat, and non-TTY listing fallback.
+- `tests/test_maily.py`: unittest coverage and macOS AppleScript compilation.
+- `skills/maily/SKILL.md`: repository-provided Hermes Agent playbook. Its
+  presence does not establish installation in a Hermes skills directory.
+
+Public import: `from maily import Mail, MailError`.
+Commands: `accounts`, `mailboxes`, `messages`, `read`, `mark-read`, `flag`,
+`move`, `send`, `pick`, `clear-cache`.
+
+## API and CLI conventions
+
+- Global options precede commands: `--json`, `--no-cache`, `--timeout`.
+  JSON runtime errors use `{"error": "..."}` and exit 1; Click usage errors
+  use stderr and exit 2. Empty query results are `[]`.
+- Use exact account IDs from `accounts`, not account display names.
+  `mailboxes(None)` lists all accounts plus local mailboxes;
+  `mailboxes('')` / `--account ''` selects On My Mac.
+- Mailbox paths encode each component as a URL segment. `Work/Clients`
+  denotes nesting, while `Work%2FClients` denotes a single name containing `/`.
+  Copy paths from mailbox enumeration rather than guessing.
+- Positive integer message `id` values are scoped to account and mailbox.
+  The separate `message_id` field is the RFC Message-ID. Refresh after moving
+  because Mail's integer ID may change.
+- `messages` defaults to limit 50, maximum 1000, with nonnegative offset.
+  Filters: subject/sender substrings, after/before dates, unread status;
+  predicates combine with AND. After is inclusive, before exclusive, both
+  at local midnight. Received timestamps use local time without an offset.
+- Native Mail ordering is not a promised chronological sort. Incoming mail
+  can shift pages. Search may scan a large mailbox before returning a page.
+- Bodies and recipient lists fetched by `read` are never cached. Cached
+  metadata includes subjects, sender addresses, and IDs. Writes invalidate
+  metadata even after failures; external changes can remain stale until TTL
+  expiry. Use `Mail(cache=False)` or `--no-cache` for fresh reads.
+- `send` acts immediately. Recipients in Python are address lists; CLI
+  `--to`, `--cc`, and `--bcc` repeat. Exactly one of `--body` or
+  `--body-file` is required; file `-` reads stdin.
+- Send acceptance is not delivery confirmation. Writes are never retried
+  automatically. A timeout/error can follow a completed mutation; inspect
+  Mail before retrying, especially for sends and moves.
+- Automation permission belongs to the launching terminal/app under System
+  Settings > Privacy & Security > Automation. Mail's local cache, account
+  configuration, and network state affect content availability.
+
+## Setup and verification
+
+From the project directory:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/maily --help
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Optional interactive tools: `brew install fzf bat`. Activate `.venv` to use
+bare `maily`, or call `.venv/bin/maily` explicitly.
+
+Verified during implementation on 2026-12-02:
+
+- Editable installation succeeded with Python 3.12 and Click 8.5.1.
+- All seven tests passed, covering cache behavior, write invalidation,
+  input validation, JSON output, and compilation of all generated AppleScript
+  operations without executing mutations.
+- Live read-only automation succeeded: five accounts, 588 enumerated
+  mailboxes, a one-message listing, subject/date filtering, and text-body
+  reading. Counts are a historical snapshot, not a current invariant.
+- Message contents were not printed in verification output.
+- Send, move, flag, and read-status mutations were compiled but not executed
+  against live mail. Interactive fzf behavior was not live-verified.
+- fzf was available; bat was absent at the initial environment check. The
+  picker has a cat fallback. Recheck optional tools when needed.
+
+The subsequent README update documented setup, command and result references,
+Python usage, limitations, and verification boundaries. Its Python example
+syntax, local links, and Markdown code fences were checked.
+
+The project directory was not a Git repository at the initial implementation
+check. No commit or push was performed; recheck Git state before Git work.
