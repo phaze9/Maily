@@ -1,11 +1,12 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "maily"
 version = "0.1.0"
 description = "Local Apple Mail access for agents and humans"
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = ["click>=8.1,<9"]
 
