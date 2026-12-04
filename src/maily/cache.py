@@ -20,11 +20,18 @@ class Cache:
             data = json.loads(self._path(key).read_text())
             if 0 <= time.time() - data["time"] < self.ttl:
                 return data["value"]
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return None
 
     def put(self, key, value):
+        # The cache is an optimization; an unavailable disk must not fail reads.
+        try:
+            self._put(key, value)
+        except OSError:
+            pass
+
+    def _put(self, key, value):
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, name = tempfile.mkstemp(dir=self.directory)
         try:

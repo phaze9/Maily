@@ -191,32 +191,29 @@ return my jsonOutput(rows)
         # a fast superset pre-filter; precise matching happens in Python over
         # coarse pages, so pagination stays exact without slow per-message
         # iteration inside AppleScript.
-        rows = self.cache.get(key) if self.cache else None
-        if rows is None:
-            rows = []
-            skipped = 0
-            coarse_offset = 0
-            fetch_size = min(100, max(25, limit))
-            while len(rows) < limit:
-                page = self._coarse_page(account, mailbox, filters, setup, coarse_offset, fetch_size)
-                if not page:
+        rows = []
+        skipped = 0
+        coarse_offset = 0
+        # Stable page boundaries let different limits/offsets reuse scans.
+        fetch_size = 100
+        while len(rows) < limit:
+            page = self._coarse_page(account, mailbox, filters, setup, coarse_offset, fetch_size)
+            if not page:
+                break
+            coarse_offset += len(page)
+            for row in page:
+                if subject is not None and not subject_matches(row[2], subject):
+                    continue
+                if sender is not None and not sender_matches(row[3], sender):
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                rows.append(row)
+                if len(rows) >= limit:
                     break
-                coarse_offset += len(page)
-                for row in page:
-                    if subject is not None and not subject_matches(row[2], subject):
-                        continue
-                    if sender is not None and not sender_matches(row[3], sender):
-                        continue
-                    if skipped < offset:
-                        skipped += 1
-                        continue
-                    rows.append(row)
-                    if len(rows) >= limit:
-                        break
-                if len(page) < fetch_size:
-                    break
-            if self.cache:
-                self.cache.put(key, rows)
+            if len(page) < fetch_size:
+                break
         return [self._message(r, account, mailbox) for r in rows]
 
     def all_messages(self, account, mailbox, *, page_size=100, offset=0, **filters):
@@ -248,7 +245,10 @@ end if
 end tell
 return my jsonOutput(rows)
 '''
-        return self.transport.run(script)
+        # Cache source pages only: caching derived results would restart their
+        # TTL and could keep old metadata alive beyond the source expiry.
+        key = ["candidates-v1", account, mailbox, filters, setup, coarse_offset, fetch_size]
+        return self._query(key, script)
 
     def read(self, account, mailbox, message_id):
         script = self._target(account, mailbox, message_id) + '''tell application "Mail"

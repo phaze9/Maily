@@ -172,6 +172,39 @@ class Tests(unittest.TestCase):
             cache.clear()
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_strict_search_reuses_source_pages_without_extending_expiry(self):
+        page = [raw_row(i, 'Alice <alice@example.com>') for i in range(100)]
+        fake = Fake(page)
+        with tempfile.TemporaryDirectory() as tmp:
+            mail = Mail(transport=fake, cache_dir=tmp, ttl=300)
+            with patch('maily.cache.time.time', return_value=1000):
+                self.assertEqual(len(mail.messages('a', 'INBOX', sender='alice', limit=2)), 2)
+            with patch('maily.cache.time.time', return_value=1299):
+                result = mail.messages('a', 'INBOX', sender='alice', limit=3, offset=2)
+                self.assertEqual([r['id'] for r in result], [2, 3, 4])
+                # A new instance also reuses the persistent source page.
+                Mail(transport=fake, cache_dir=tmp).messages('a', 'INBOX', sender='alice')
+                self.assertEqual(len(fake.scripts), 1)
+            with patch('maily.cache.time.time', return_value=1300):
+                mail.messages('a', 'INBOX', sender='alice', limit=3, offset=2)
+                self.assertEqual(len(fake.scripts), 2)
+            mail.flag('a', 'INBOX', 1)
+            mail.messages('a', 'INBOX', sender='alice')
+            self.assertEqual(len(fake.scripts), 4)
+
+    def test_cache_unavailable_and_malformed_envelopes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Cache(tmp)
+            for envelope in ([], None, 1, 'text', {'time': 'bad', 'value': []}):
+                cache._path(['key']).write_text(json.dumps(envelope))
+                self.assertIsNone(cache.get(['key']))
+            blocked = Path(tmp) / 'file'
+            blocked.write_text('not a directory')
+            fake = Fake([ROW])
+            mail = Mail(cache_dir=blocked, transport=fake)
+            self.assertEqual(mail.messages('a', 'INBOX')[0]['id'], ROW[0])
+            self.assertEqual(len(fake.scripts), 1)
+
     def test_failed_mutation_invalidates_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             mail = Mail(cache_dir=tmp, transport=Fake())

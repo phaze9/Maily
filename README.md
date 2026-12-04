@@ -177,6 +177,9 @@ email-address strings.
 - Metadata is cached in `~/.cache/maily` for 300 seconds. Files are created
   with mode 0600, directories with 0700. Subjects, sender addresses, and IDs
   are sensitive metadata. Bodies and recipient lists from `read` are not cached.
+- Strict searches reuse cached 100-row candidate pages across page sizes and
+  offsets. Reuse does not extend the original expiry. Unavailable cache storage
+  falls back to fetching metadata from Mail.
 - Writes invalidate the metadata cache even on errors. External changes may
   remain stale until expiry; use `--no-cache` / `Mail(cache=False)` to refresh.
 - Lists default to 50 messages, with a maximum page size of 1000. Use

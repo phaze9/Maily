@@ -22,13 +22,16 @@ upload/download, rich HTML rendering, or HTTP service.
 - `src/maily/api.py`: public `Mail` API, mailbox path encoding, message
   selection, filtering, read/status/move/send operations. Strict subject/sender
   filtering uses a loose `whose` pre-filter plus precise matching in Python
-  over 100-row coarse pages (over-fetch keeps limit/offset exact); the loose
-  path is unchanged.
+  over cached 100-row coarse pages (over-fetch keeps limit/offset exact).
+  Stable candidate pages are reused across strict query limits and offsets;
+  derived strict results are not cached, so reuse cannot extend source TTL.
+  The loose path is unchanged.
 - `src/maily/bridge.py`: AppleScript generation helpers and `osascript -`
   subprocess transport. Foundation JSON serialization preserves multiline and
   quoted content. No shell interpolation. Default operation timeout: 60 seconds.
 - `src/maily/cache.py`: atomic JSON metadata cache, default 300-second TTL,
-  under `~/.cache/maily`; new directories 0700, files 0600.
+  under `~/.cache/maily`; new directories 0700, files 0600. Malformed cache
+  envelopes are treated as misses; cache write I/O errors do not fail reads.
 - `src/maily/cli.py`: Click commands, JSON output, optional fzf metadata
   preview with bat or cat, and non-TTY listing fallback.
 - `tests/test_maily.py`: unittest coverage and macOS AppleScript compilation.
@@ -124,6 +127,20 @@ The subsequent README update documented setup, command and result references,
 Python usage, limitations, and verification boundaries. Its Python example
 syntax, local links, and Markdown code fences were checked.
 
-The project directory was not a Git repository at the initial implementation
-check; it is now (initial commit, AGPL-3.0-or-later license). The strict
-filtering changes are uncommitted in the working tree.
+Caching improvements verified on 2026-12-04:
+
+- Strict searches cache underlying 100-row candidate pages rather than exact
+  result pages. Different limits/offsets and new `Mail` instances can reuse
+  the same disk entries without repeating AppleScript scans.
+- Candidate entries retain their original 300-second expiry. Strict result
+  assembly does not restart that TTL. Writes still clear cached metadata,
+  including after ambiguous failures; bodies and recipients remain uncached.
+- Cache write I/O failures fall back to returning fetched metadata. Malformed
+  JSON envelopes are treated as misses.
+- All 17 tests passed, including candidate reuse, expiry without extension,
+  mutation invalidation, unavailable storage, malformed envelopes, and macOS
+  compilation of generated AppleScript without executing live mutations.
+- `git diff --check` passed. Live performance was not benchmarked.
+
+The project is a Git repository with an AGPL-3.0-or-later license. The Git
+history and working-tree status are the source of truth for commit state.
