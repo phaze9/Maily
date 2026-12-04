@@ -80,6 +80,11 @@ Commands: `accounts`, `mailboxes`, `messages`, `read`, `mark-read`, `flag`,
 - Send acceptance is not delivery confirmation. Writes are never retried
   automatically. A timeout/error can follow a completed mutation; inspect
   Mail before retrying, especially for sends and moves.
+- Raw-osascript fallbacks (when Mail times out and Maily fails): never read a
+  moved message's subject inside the same try block — the coercion error lands
+  in the on-error handler and prints a misleading "MOVE FAILED" even though
+  the move succeeded. Capture metadata before the move; verify with a post-move
+  count in the destination. See skills/maily/SKILL.md.
 - Automation permission belongs to the launching terminal/app under System
   Settings > Privacy & Security > Automation. Mail's local cache, account
   configuration, and network state affect content availability.

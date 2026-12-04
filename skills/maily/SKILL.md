@@ -108,6 +108,22 @@ if rows:
     msg = mail.read(rows[0]['account'], rows[0]['mailbox'], rows[0]['id'])
 ```
 
+## Raw osascript fallback (when Maily times out)
+
+When Mail's AppleEvent times out (-1712) and Maily cannot complete, fall back
+to raw `osascript` with exact message IDs (e.g. `every message of mbox whose
+message id contains tid`). Known pitfalls from a real cleanup:
+
+- After a `move`, reading `subject` of the moved message inside the same `try`
+  block can throw a coercion error (`Can't make «class subj» ... into type
+  Unicode text`). The `on error` handler then prints a misleading
+  `MOVE FAILED` even though the move succeeded and the counter incremented.
+  Capture the subject and other metadata BEFORE the move; only concatenate
+  afterwards, or drop the subject from the success path entirely.
+- Counters and error lines are not proof — verify with a post-move count in
+  the destination mailbox (and confirm 0 remain in the source).
+- Post-move Mail integer IDs are not stable; re-list or verify by message id.
+
 ## Notes
 
 - `received` uses local time without timezone; `after` is inclusive, `before` exclusive (local midnight).
