@@ -9,7 +9,7 @@ from unittest.mock import patch
 from click.testing import CliRunner
 from maily import Mail, MailError
 from maily.api import mailbox_path, path_parts, sender_matches, subject_matches
-from maily.bridge import PRELUDE, literal
+from maily.bridge import AppleScript, PRELUDE, literal, timed_script
 from maily.cache import Cache
 from maily.cli import cli
 
@@ -44,6 +44,42 @@ def raw_row(i, sender):
 
 
 class Tests(unittest.TestCase):
+    def test_reported_sender_and_dash_regressions(self):
+        self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'newsletter'))
+        self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'aisecret'))
+        self.assertTrue(sender_matches('AI Secret <aisecret@news.example>', 'aisecret'))
+        self.assertFalse(sender_matches('Huber Urs <u.huber@example.com>', 'uber'))
+        for dash in ('-', '–', '—', '‑', '−'):
+            self.assertTrue(subject_matches(f'Unser Winter{dash}Guide ist da', 'Winter-Guide'))
+        fake = Fake([])
+        Mail(cache=False, transport=fake).messages('a', 'INBOX', subject='Winter-Guide')
+        self.assertIn('subject contains "winter"', fake.scripts[0])
+        self.assertNotIn('subject contains "Winter-Guide"', fake.scripts[0])
+
+    def test_all_pages_exceed_old_cap_and_fail_closed(self):
+        mail = Mail(cache=False, transport=Fake([]))
+        with patch.object(mail, 'messages', side_effect=[[{'id': i} for i in range(1000)], [{'id': 1000}]]) as listing:
+            rows = mail.all_messages('a', 'INBOX', page_size=1000, sender='example.com')
+            self.assertEqual(len(rows), 1001)
+            self.assertEqual(listing.call_args.kwargs['offset'], 1000)
+        with patch.object(mail, 'messages', side_effect=[[ROW], MailError('timeout')]):
+            with self.assertRaises(MailError):
+                mail.all_messages('a', 'INBOX', page_size=1)
+        with patch.object(Mail, 'all_messages', return_value=[]) as listing:
+            result = CliRunner().invoke(cli, ['--json', 'messages', '-a', 'a', '-m', 'INBOX', '--all', '--limit', '100'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(listing.call_args.kwargs['page_size'], 100)
+
+    def test_timeout_controls_appleevent_and_process(self):
+        with patch('maily.bridge.sys.platform', 'darwin'), patch('maily.bridge.subprocess.run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '[]', '')
+            AppleScript(120).run('return my jsonOutput({})')
+            self.assertIn('with timeout of 120 seconds', run.call_args.kwargs['input'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 125)
+        for timeout in (0, -1, float('nan'), True):
+            with self.assertRaises(ValueError):
+                AppleScript(timeout)
+
     def test_subject_matches_phrase_boundaries(self):
         self.assertTrue(subject_matches('Your CHF 25 is ready', 'CHF 25'))
         self.assertTrue(subject_matches('CHF 25.00 invoice', 'CHF 25'))
@@ -195,7 +231,7 @@ class Tests(unittest.TestCase):
         mail.send(to=['a@example.test'], cc=['b@example.test'], bcc=['c@example.test'], sender='me@example.test', subject='"\\\n', body='Hello\n世界')
         with tempfile.TemporaryDirectory() as tmp:
             for index, script in enumerate(fake.scripts):
-                result = subprocess.run(['osacompile', '-o', f'{tmp}/{index}.scpt', '-'], input=PRELUDE + script, text=True, capture_output=True)
+                result = subprocess.run(['osacompile', '-o', f'{tmp}/{index}.scpt', '-'], input=timed_script(script, 60), text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, f'Script {index}: {result.stderr}')
 
 

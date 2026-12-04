@@ -1,5 +1,6 @@
 """Public synchronous API. Results are JSON-compatible dictionaries."""
 import re
+import unicodedata
 from datetime import date, datetime
 from urllib.parse import quote, unquote
 
@@ -18,16 +19,22 @@ def path_parts(path):
     return parts
 
 
+def normalized_subject(value):
+    """Treat typographic dashes consistently."""
+    return "".join("-" if unicodedata.category(c) == "Pd" or c == "−" else c
+                   for c in value).lower()
+
+
 def subject_matches(subject, query):
     """Strict subject match: the query must appear as a phrase with word
     boundaries (case-insensitive), so 'CHF 25' matches 'Your CHF 25 is ready'
     but not 'CHF 250'."""
     if query is None:
         return True
-    q = query.strip().lower()
+    q = normalized_subject(query.strip())
     if not q:
         return True
-    return re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", subject.lower()) is not None
+    return re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", normalized_subject(subject)) is not None
 
 
 def sender_matches(sender, query):
@@ -35,9 +42,8 @@ def sender_matches(sender, query):
 
     A query containing '@' or '.' is treated as an address/domain and matched
     (case-insensitive substring) against the sender's address part; any other
-    query matches the display-name part, requiring the query to be a prefix of
-    one of the name's words. A bare address (no angle brackets) has no name
-    part, so it matches against the whole string.
+    query matches a prefix of a display-name word, address, or domain label.
+    A bare address (no angle brackets) also matches against the whole string.
     """
     if query is None:
         return True
@@ -56,7 +62,10 @@ def sender_matches(sender, query):
     if use_address:
         return q in address.lower()
     words = [w for w in re.split(r"[^\w]+", name.lower()) if w]
-    return any(w.startswith(q) for w in words)
+    address = address.lower()
+    domain_labels = address.rsplit("@", 1)[-1].split(".") if "@" in address else []
+    return (any(w.startswith(q) for w in words) or address.startswith(q)
+            or any(label.startswith(q) for label in domain_labels))
 
 
 class Mail:
@@ -134,9 +143,15 @@ end accountParent
         """
         if not isinstance(limit, int) or not 1 <= limit <= 1000 or not isinstance(offset, int) or offset < 0:
             raise ValueError("limit must be 1..1000 and offset nonnegative")
+        subject = subject.strip() if subject is not None else None
+        sender = sender.strip() if sender is not None else None
         filters = []
         for prop, value in (("subject", subject), ("sender", sender)):
-            if value is not None:
+            # Keep a selective superset pre-filter without discarding dash variants.
+            if value and strict and prop == "subject":
+                pieces = normalized_subject(value).split("-")
+                value = max(pieces, key=len)
+            if value:
                 filters.append(f'{prop} contains {q(value)}')
         setup = ""
         for name, value, op in (("afterDate", after, "≥"), ("beforeDate", before, "<")):
@@ -152,7 +167,7 @@ set time of {name} to 0
                 filters.append(f'date received {op} {name}')
         if unread:
             filters.append("read status is false")
-        key = ["messages", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread, strict]
+        key = ["messages-v2", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread, strict]
         if not strict or (subject is None and sender is None):
             script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
             if filters:
@@ -181,7 +196,7 @@ return my jsonOutput(rows)
             rows = []
             skipped = 0
             coarse_offset = 0
-            fetch_size = 100
+            fetch_size = min(100, max(25, limit))
             while len(rows) < limit:
                 page = self._coarse_page(account, mailbox, filters, setup, coarse_offset, fetch_size)
                 if not page:
@@ -204,9 +219,24 @@ return my jsonOutput(rows)
                 self.cache.put(key, rows)
         return [self._message(r, account, mailbox) for r in rows]
 
+    def all_messages(self, account, mailbox, *, page_size=100, offset=0, **filters):
+        """Fetch every matching page. A failed page raises; never return partial success."""
+        if not isinstance(page_size, int) or isinstance(page_size, bool) or not 1 <= page_size <= 1000:
+            raise ValueError("page_size must be 1..1000")
+        rows = []
+        while True:
+            page = self.messages(account, mailbox, limit=page_size, offset=offset, **filters)
+            rows.extend(page)
+            if len(page) < page_size:
+                return rows
+            offset += len(page)
+
     def _coarse_page(self, account, mailbox, filters, setup, coarse_offset, fetch_size):
         script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
-        script += 'set candidates to (messages of b whose ' + " and ".join(filters) + ')\n'
+        if filters:
+            script += 'set candidates to (messages of b whose ' + " and ".join(filters) + ')\n'
+        else:
+            script += 'set candidates to messages of b\n'
         script += f'''set total to count of candidates
 set lastIndex to {coarse_offset + fetch_size}
 if lastIndex > total then set lastIndex to total

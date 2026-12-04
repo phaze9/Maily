@@ -39,7 +39,9 @@ Global options (`--json`, `--no-cache`, `--timeout SECONDS`) go before the comma
 Use `--json` for agents. Successful results are JSON dictionaries or arrays;
 runtime failures return an `error` dictionary and exit 1. Click argument/usage
 errors use stderr and exit 2. An empty search returns `[]`. The default
-AppleScript timeout is 60 seconds per operation.
+AppleEvent timeout is 60 seconds per operation. `--timeout` sets both Mail’s
+AppleEvent deadline and the subprocess deadline (with five seconds for cleanup).
+For a busy Mail app, use e.g. `--timeout 180`; writes are never retried automatically.
 
 | Command | Purpose |
 | --- | --- |
@@ -61,6 +63,8 @@ maily --json accounts
 maily --json mailboxes
 maily --json mailboxes --account ACCOUNT_ID
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20 --offset 0
+# Complete audit, beyond 1000 matches; limit is the page size:
+maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --all --loose
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
   --after 2026-12-01 --before 2027-01-01 --unread
 maily --json read -a ACCOUNT_ID -m INBOX 123
@@ -82,13 +86,14 @@ message because its Mail ID may change. `received` uses local time without a
 timezone suffix. Date filters use local midnight; `after` is inclusive and
 `before` exclusive. Filters are combined with AND. In strict mode (default), subject uses
 word-boundary phrase matching (e.g. `CHF 25` matches `Your CHF 25 is ready`
-but not `CHF 250`); sender matching is structured: a query containing `@` or `.`
+but not `CHF 250`; typographic dashes such as `Winter–Guide` match `Winter-Guide`); sender matching is structured: a query containing `@` or `.`
 matches the sender's address part (e.g. `example.com`, `me@example.com`) as a
 case-insensitive substring; any other query matches the display-name part,
-requiring the query to be a prefix of one of the name's words (e.g. `alice`
+requiring the query to be a prefix of one of the name's words, of the address, or of a domain label (e.g. `alice`
 matches `Alice <alice@example.com>` but not `Alicia <a@example.com>`). A bare
-address without angle brackets has no name part and matches against the whole
-sender string. `--loose` restores the original loose substring matching for
+address without angle brackets also matches against the whole sender string.
+For audits covering every sender substring, use `--loose` (for example,
+`--sender secret --loose` matches `newsletter@aisecret.us`). `--loose` restores the original loose substring matching for
 both filters.
 
 Send is explicit and immediate; there is no interactive confirmation:
@@ -143,8 +148,10 @@ All methods return JSON-compatible dictionaries/lists and raise `MailError`
 for transport failures or `ValueError` for invalid inputs. `mailboxes(None)`
 lists all accounts plus local mailboxes; `mailboxes('')` lists local mailboxes.
 `messages` supports `limit`, `offset`, `subject`, `sender`, `after`, `before`,
-and `unread` (strict mode is the default; `--loose` restores loose substring
-matching for subject and sender). Construct `Mail(cache_dir=..., ttl=300)` to customize caching.
+and `unread`. `mail.all_messages(account, mailbox, page_size=100, **filters)`
+fetches all matches beyond the single-page cap and raises on any failed page
+rather than returning a partial successful result. Strict mode is the default;
+`--loose` restores loose substring matching for subject and sender. Construct `Mail(cache_dir=..., ttl=300)` to customize caching.
 
 ## Result fields
 
@@ -172,7 +179,9 @@ email-address strings.
   are sensitive metadata. Bodies and recipient lists from `read` are not cached.
 - Writes invalidate the metadata cache even on errors. External changes may
   remain stale until expiry; use `--no-cache` / `Mail(cache=False)` to refresh.
-- Lists default to 50 messages, with a maximum page size of 1000. Ordering is
+- Lists default to 50 messages, with a maximum page size of 1000. Use
+  `messages --all` for a complete audit; `--limit` then sets the page size.
+  All-page reads can take multiple operation timeouts. Ordering is
   Mail's native order, not a guaranteed chronological sort. Pages may shift as
   incoming mail changes. Search runs in Mail using `whose` filters; Mail may
   still scan a large mailbox before returning the bounded page.

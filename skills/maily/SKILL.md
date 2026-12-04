@@ -45,7 +45,14 @@ the himalaya skill instead.
   `Work/Clients` = nested mailboxes; `Work%2FClients` = one mailbox named `Work/Clients`.
 - Message IDs are Mail's positive integer ids, scoped to account+mailbox;
   `message_id` in results is the RFC Message-ID. Re-list after moving a message.
-- Empty search returns `[]`. Filters combine with AND; subject/sender are substring.
+- Empty search returns `[]`. Filters combine with AND. Strict subjects use phrase
+  boundaries and normalize typographic dashes; strict senders match address/domain
+  queries or name-word/address/domain-label prefixes. Use `--loose` for arbitrary substrings
+  such as `--sender secret --loose` (also finds newsletter@aisecret.us).
+- For complete audits use `messages --all`; `--limit` sets page size (max 1000),
+  not a total cap. Use `--no-cache` to verify moves or externally changed mail.
+- For busy Mail use `--timeout 180` before the command. This also controls the
+  AppleEvent timeout. Use Maily for these operations; direct osascript is unnecessary.
 - Bodies are fetched only by `read` (or after interactive selection) — never dump
   bodies into logs unless the user asked.
 - Metadata is cached 5 min in `~/.cache/maily` (0600 files); use `--no-cache` to refresh.
@@ -60,6 +67,7 @@ maily --json accounts
 maily --json mailboxes
 maily --json mailboxes --account ACCOUNT_ID
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20
+maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --loose --all
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
   --after 2026-12-01 --before 2027-01-01 --unread
 maily --json read -a ACCOUNT_ID -m INBOX 123

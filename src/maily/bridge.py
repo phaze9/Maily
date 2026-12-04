@@ -1,4 +1,5 @@
 """AppleScript transport with lossless JSON output and no shell interpolation."""
+import math
 import json
 import subprocess
 import sys
@@ -63,20 +64,31 @@ end messageRow
 '''
 
 
+def timed_script(script, timeout):
+    # Top-level handlers must remain outside the executable timeout block.
+    main, separator, handlers = script.partition("\non ")
+    return (PRELUDE + f"\nwith timeout of {math.ceil(timeout)} seconds\n" + main
+            + "\nend timeout\n" + separator + handlers)
+
+
 class AppleScript:
     def __init__(self, timeout=60):
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a positive finite number")
         self.timeout = timeout
 
     def run(self, script):
         if sys.platform != "darwin":
             raise MailError("Maily requires macOS and Mail.app")
         try:
-            result = subprocess.run(["osascript", "-"], input=PRELUDE + script,
-                                    capture_output=True, text=True, timeout=self.timeout)
+            result = subprocess.run(["osascript", "-"], input=timed_script(script, self.timeout),
+                                    capture_output=True, text=True, timeout=self.timeout + 5)
         except subprocess.TimeoutExpired as exc:
             raise MailError("Mail timed out; a write may have completed. Inspect Mail before retrying.") from exc
         if result.returncode:
             detail = result.stderr.strip()
+            if "-1712" in detail:
+                detail += " Mail timed out. Use --timeout with a larger value for slow mailboxes; a write may have completed, so verify before retrying."
             if "-1743" in detail:
                 detail += " Grant Automation access to Mail for the launching terminal/app in System Settings > Privacy & Security > Automation."
             raise MailError(detail or "osascript failed")

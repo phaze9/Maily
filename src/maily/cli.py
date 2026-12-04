@@ -78,7 +78,7 @@ def listing(fn):
         ("limit", {"default": 50, "type": click.IntRange(1, 1000)}),
         ("offset", {"default": 0, "type": click.IntRange(0)}),
         ("subject", {"help": "Structured subject match: the query must appear as a phrase with word boundaries (case-insensitive)."}),
-        ("sender", {"help": "Structured sender match: queries with '@' or '.' match the address part (case-insensitive substring); other queries must be a prefix of a display-name word (case-insensitive)."}),
+        ("sender", {"help": "Structured sender match: queries with '@' or '.' match the address part (case-insensitive substring); other queries match a display-name word, address, or domain-label prefix (case-insensitive)."}),
         ("after", {"help": "Inclusive YYYY-MM-DD, local time."}),
         ("before", {"help": "Exclusive YYYY-MM-DD, local time."}),
         ("unread", {"is_flag": True}),
@@ -93,11 +93,16 @@ def listing(fn):
 
 @cli.command()
 @listing
+@click.option("--all", "fetch_all", is_flag=True, help="Fetch every page; --limit sets the page size.")
 @click.pass_context
 @guarded
-def messages(ctx, **kwargs):
+def messages(ctx, fetch_all, **kwargs):
     """List or search one mailbox, with bounded output in Mail's native order."""
-    output(ctx, ctx.obj["mail"].messages(**kwargs))
+    if fetch_all:
+        kwargs["page_size"] = kwargs.pop("limit")
+        output(ctx, ctx.obj["mail"].all_messages(**kwargs))
+    else:
+        output(ctx, ctx.obj["mail"].messages(**kwargs))
 
 
 @cli.command()
