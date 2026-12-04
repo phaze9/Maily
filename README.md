@@ -80,8 +80,16 @@ Message IDs are Mail's positive integer `id`, scoped to account and mailbox;
 `message_id` in results is the separate RFC Message-ID. Refresh after moving a
 message because its Mail ID may change. `received` uses local time without a
 timezone suffix. Date filters use local midnight; `after` is inclusive and
-`before` exclusive. Filters are combined with AND, with substring matching for
-subject/sender.
+`before` exclusive. Filters are combined with AND. In strict mode (default), subject uses
+word-boundary phrase matching (e.g. `CHF 25` matches `Your CHF 25 is ready`
+but not `CHF 250`); sender matching is structured: a query containing `@` or `.`
+matches the sender's address part (e.g. `example.com`, `me@example.com`) as a
+case-insensitive substring; any other query matches the display-name part,
+requiring the query to be a prefix of one of the name's words (e.g. `alice`
+matches `Alice <alice@example.com>` but not `Alicia <a@example.com>`). A bare
+address without angle brackets has no name part and matches against the whole
+sender string. `--loose` restores the original loose substring matching for
+both filters.
 
 Send is explicit and immediate; there is no interactive confirmation:
 
@@ -135,7 +143,8 @@ All methods return JSON-compatible dictionaries/lists and raise `MailError`
 for transport failures or `ValueError` for invalid inputs. `mailboxes(None)`
 lists all accounts plus local mailboxes; `mailboxes('')` lists local mailboxes.
 `messages` supports `limit`, `offset`, `subject`, `sender`, `after`, `before`,
-and `unread`. Construct `Mail(cache_dir=..., ttl=300)` to customize caching.
+and `unread` (strict mode is the default; `--loose` restores loose substring
+matching for subject and sender). Construct `Mail(cache_dir=..., ttl=300)` to customize caching.
 
 ## Result fields
 

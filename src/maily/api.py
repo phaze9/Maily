@@ -1,4 +1,5 @@
 """Public synchronous API. Results are JSON-compatible dictionaries."""
+import re
 from datetime import date, datetime
 from urllib.parse import quote, unquote
 
@@ -15,6 +16,47 @@ def path_parts(path):
     if not path or any(not part for part in parts):
         raise ValueError("A nonempty mailbox path is required")
     return parts
+
+
+def subject_matches(subject, query):
+    """Strict subject match: the query must appear as a phrase with word
+    boundaries (case-insensitive), so 'CHF 25' matches 'Your CHF 25 is ready'
+    but not 'CHF 250'."""
+    if query is None:
+        return True
+    q = query.strip().lower()
+    if not q:
+        return True
+    return re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", subject.lower()) is not None
+
+
+def sender_matches(sender, query):
+    """Structured sender match.
+
+    A query containing '@' or '.' is treated as an address/domain and matched
+    (case-insensitive substring) against the sender's address part; any other
+    query matches the display-name part, requiring the query to be a prefix of
+    one of the name's words. A bare address (no angle brackets) has no name
+    part, so it matches against the whole string.
+    """
+    if query is None:
+        return True
+    q = query.strip().lower()
+    if not q:
+        return True
+    name = sender
+    address = sender
+    if "<" in sender and ">" in sender:
+        angle = sender.index("<")
+        close = sender.rindex(">")
+        if close > angle:
+            name = sender[:angle].strip()
+            address = sender[angle + 1:close].strip()
+    use_address = "@" in q or "." in q
+    if use_address:
+        return q in address.lower()
+    words = [w for w in re.split(r"[^\w]+", name.lower()) if w]
+    return any(w.startswith(q) for w in words)
 
 
 class Mail:
@@ -83,8 +125,13 @@ end accountParent
         return result
 
     def messages(self, account, mailbox, *, limit=50, offset=0, subject=None,
-                 sender=None, after=None, before=None, unread=False):
-        """Page in Mail's native order; date boundaries use local midnight, before exclusive."""
+                 sender=None, after=None, before=None, unread=False, strict=True):
+        """Page in Mail's native order; date boundaries use local midnight, before exclusive.
+
+        With strict=True (default), subject and sender filters are matched as
+        structured phrases (see subject_matches/sender_matches). With
+        strict=False, the original loose substring matching is used.
+        """
         if not isinstance(limit, int) or not 1 <= limit <= 1000 or not isinstance(offset, int) or offset < 0:
             raise ValueError("limit must be 1..1000 and offset nonnegative")
         filters = []
@@ -105,13 +152,15 @@ set time of {name} to 0
                 filters.append(f'date received {op} {name}')
         if unread:
             filters.append("read status is false")
-        script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
-        if filters:
-            script += 'set candidates to (messages of b whose ' + " and ".join(filters) + ')\n'
-            collection = "candidates"
-        else:
-            collection = "messages of b"
-        script += f'''set total to count of {collection}
+        key = ["messages", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread, strict]
+        if not strict or (subject is None and sender is None):
+            script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
+            if filters:
+                script += 'set candidates to (messages of b whose ' + " and ".join(filters) + ')\n'
+                collection = "candidates"
+            else:
+                collection = "messages of b"
+            script += f'''set total to count of {collection}
 set lastIndex to {offset + limit}
 if lastIndex > total then set lastIndex to total
 if {offset + 1} ≤ lastIndex then
@@ -122,8 +171,54 @@ end if
 end tell
 return my jsonOutput(rows)
 '''
-        key = ["messages", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread]
-        return [self._message(r, account, mailbox) for r in self._query(key, script)]
+            return [self._message(r, account, mailbox) for r in self._query(key, script)]
+        # Strict structured matching: the loose substring in the whose clause is
+        # a fast superset pre-filter; precise matching happens in Python over
+        # coarse pages, so pagination stays exact without slow per-message
+        # iteration inside AppleScript.
+        rows = self.cache.get(key) if self.cache else None
+        if rows is None:
+            rows = []
+            skipped = 0
+            coarse_offset = 0
+            fetch_size = 100
+            while len(rows) < limit:
+                page = self._coarse_page(account, mailbox, filters, setup, coarse_offset, fetch_size)
+                if not page:
+                    break
+                coarse_offset += len(page)
+                for row in page:
+                    if subject is not None and not subject_matches(row[2], subject):
+                        continue
+                    if sender is not None and not sender_matches(row[3], sender):
+                        continue
+                    if skipped < offset:
+                        skipped += 1
+                        continue
+                    rows.append(row)
+                    if len(rows) >= limit:
+                        break
+                if len(page) < fetch_size:
+                    break
+            if self.cache:
+                self.cache.put(key, rows)
+        return [self._message(r, account, mailbox) for r in rows]
+
+    def _coarse_page(self, account, mailbox, filters, setup, coarse_offset, fetch_size):
+        script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
+        script += 'set candidates to (messages of b whose ' + " and ".join(filters) + ')\n'
+        script += f'''set total to count of candidates
+set lastIndex to {coarse_offset + fetch_size}
+if lastIndex > total then set lastIndex to total
+if {coarse_offset + 1} ≤ lastIndex then
+repeat with i from {coarse_offset + 1} to lastIndex
+set end of rows to my messageRow(item i of candidates)
+end repeat
+end if
+end tell
+return my jsonOutput(rows)
+'''
+        return self.transport.run(script)
 
     def read(self, account, mailbox, message_id):
         script = self._target(account, mailbox, message_id) + '''tell application "Mail"

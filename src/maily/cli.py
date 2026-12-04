@@ -77,12 +77,17 @@ def listing(fn):
     for name, opts in (
         ("limit", {"default": 50, "type": click.IntRange(1, 1000)}),
         ("offset", {"default": 0, "type": click.IntRange(0)}),
-        ("subject", {}), ("sender", {}),
+        ("subject", {"help": "Structured subject match: the query must appear as a phrase with word boundaries (case-insensitive)."}),
+        ("sender", {"help": "Structured sender match: queries with '@' or '.' match the address part (case-insensitive substring); other queries must be a prefix of a display-name word (case-insensitive)."}),
         ("after", {"help": "Inclusive YYYY-MM-DD, local time."}),
         ("before", {"help": "Exclusive YYYY-MM-DD, local time."}),
         ("unread", {"is_flag": True}),
     ):
         fn = click.option("--" + name, **opts)(fn)
+    fn = click.option(
+        "--strict/--loose", default=True,
+        help="Strict structured matching (default); --loose restores loose substring matching.",
+    )(fn)
     return location(fn)
 
 

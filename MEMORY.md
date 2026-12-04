@@ -1,6 +1,6 @@
 # Maily project memory
 
-Updated: 2026-12-02.
+Updated: 2026-12-04.
 
 ## Purpose and scope
 
@@ -20,7 +20,10 @@ upload/download, rich HTML rendering, or HTTP service.
   Console entry point: `maily.cli:cli`.
 - `bin/maily`: checkout entry point, adding `src` to Python's import path.
 - `src/maily/api.py`: public `Mail` API, mailbox path encoding, message
-  selection, filtering, read/status/move/send operations.
+  selection, filtering, read/status/move/send operations. Strict subject/sender
+  filtering uses a loose `whose` pre-filter plus precise matching in Python
+  over 100-row coarse pages (over-fetch keeps limit/offset exact); the loose
+  path is unchanged.
 - `src/maily/bridge.py`: AppleScript generation helpers and `osascript -`
   subprocess transport. Foundation JSON serialization preserves multiline and
   quoted content. No shell interpolation. Default operation timeout: 60 seconds.
@@ -51,9 +54,17 @@ Commands: `accounts`, `mailboxes`, `messages`, `read`, `mark-read`, `flag`,
   The separate `message_id` field is the RFC Message-ID. Refresh after moving
   because Mail's integer ID may change.
 - `messages` defaults to limit 50, maximum 1000, with nonnegative offset.
-  Filters: subject/sender substrings, after/before dates, unread status;
-  predicates combine with AND. After is inclusive, before exclusive, both
-  at local midnight. Received timestamps use local time without an offset.
+  Filters: subject/sender (strict by default), after/before dates, unread
+  status; predicates combine with AND. After is inclusive, before exclusive,
+  both at local midnight. Received timestamps use local time without an offset.
+  Strict mode is the default and uses structured matching: subject requires
+  the query to appear as a word-boundary phrase (e.g. `budget 25` matches
+  `Your budget 25 is ready` but not `budget 250`); sender queries containing `@` or `.`
+  match the address part (case-insensitive substring), other queries must be a
+  prefix of one of the display-name words (case-insensitive); a bare address
+  without angle brackets matches the whole sender string. `--loose` (or
+  `strict=False` in the API) restores the original loose substring matching
+  for both filters.
 - Native Mail ordering is not a promised chronological sort. Incoming mail
   can shift pages. Search may scan a large mailbox before returning a page.
 - Bodies and recipient lists fetched by `read` are never cached. Cached
@@ -99,9 +110,20 @@ Verified during implementation on 2026-12-02:
 - fzf was available; bat was absent at the initial environment check. The
   picker has a cat fallback. Recheck optional tools when needed.
 
+Verified on 2026-12-04:
+
+- Strict subject/sender filtering was implemented and tested: 12 tests pass.
+  Live runs confirm strict matching returns exactly the genuine phrase/name
+  matches where loose matching returns extra false positives, and
+  `--strict/--loose` on `messages` works for both filters; the default is strict.
+- The original "CHF 25" cross-reference no longer matches the live inbox
+  (no such subjects exist); current counts shifted since then. Treat the fixed
+  filter, not that snapshot, as the source of truth.
+
 The subsequent README update documented setup, command and result references,
 Python usage, limitations, and verification boundaries. Its Python example
 syntax, local links, and Markdown code fences were checked.
 
 The project directory was not a Git repository at the initial implementation
-check. No commit or push was performed; recheck Git state before Git work.
+check; it is now (initial commit, AGPL-3.0-or-later license). The strict
+filtering changes are uncommitted in the working tree.

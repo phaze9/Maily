@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 from maily import Mail, MailError
-from maily.api import mailbox_path, path_parts
+from maily.api import mailbox_path, path_parts, sender_matches, subject_matches
 from maily.bridge import PRELUDE, literal
 from maily.cache import Cache
 from maily.cli import cli
@@ -27,7 +27,90 @@ class Fake:
         return self.response
 
 
+class PagedFake:
+    """Returns successive coarse pages, then an empty page."""
+
+    def __init__(self, pages):
+        self.pages = list(pages)
+        self.scripts = []
+
+    def run(self, script):
+        self.scripts.append(script)
+        return self.pages.pop(0) if self.pages else []
+
+
+def raw_row(i, sender):
+    return [i, f'<id{i}@example.test>', f'subject {i}', sender, [2026, 12, 2, 9, 30, 0], False, True]
+
+
 class Tests(unittest.TestCase):
+    def test_subject_matches_phrase_boundaries(self):
+        self.assertTrue(subject_matches('Your CHF 25 is ready', 'CHF 25'))
+        self.assertTrue(subject_matches('CHF 25.00 invoice', 'CHF 25'))
+        self.assertFalse(subject_matches('CHF 250 invoice', 'CHF 25'))
+        self.assertFalse(subject_matches('CHF 250 invoice', 'CHF 2'))
+        self.assertFalse(subject_matches('CHFlii 25', 'CHF'))
+        self.assertTrue(subject_matches('CHFlii 25', 'chflii'))
+        self.assertTrue(subject_matches('CHF 25', 'CHF 25'))
+        self.assertTrue(subject_matches('Your CHF 25 is ready', ''))
+        self.assertTrue(subject_matches('Your CHF 25 is ready', None))
+
+    def test_subject_filter_strict_and_loose(self):
+        def rows():
+            return [
+                raw_row(1, 'Alice <alice@example.com>'),
+                raw_row(2, 'Alice <alice@example.com>'),
+            ]
+        rows1 = rows()
+        rows1[0][2] = 'Your CHF 25 is ready'
+        rows1[1][2] = 'CHF 250 invoice'
+        rows2 = rows()
+        rows2[0][2] = 'Your CHF 25 is ready'
+        rows2[1][2] = 'CHF 250 invoice'
+        with tempfile.TemporaryDirectory() as tmp:
+            mail = Mail(transport=PagedFake([rows1]), cache_dir=tmp)
+            strict = mail.messages('acct', 'INBOX', subject='CHF 25', limit=10)
+            self.assertEqual([r['id'] for r in strict], [1])
+            mail2 = Mail(transport=PagedFake([rows2]), cache_dir=tmp)
+            loose = mail2.messages('acct', 'INBOX', subject='CHF 25', limit=10, strict=False)
+            self.assertEqual([r['id'] for r in loose], [1, 2])
+
+    def test_sender_matches_structured(self):
+        self.assertTrue(sender_matches('Alice <alice@example.com>', 'alice'))
+        self.assertTrue(sender_matches('Alice <alice@example.com>', 'ALICE'))
+        self.assertTrue(sender_matches('Alice <alice@example.com>', 'example.com'))
+        self.assertTrue(sender_matches('Alice <alice@example.com>', 'alice@example.com'))
+        self.assertTrue(sender_matches('alice@example.com', 'example.com'))
+        self.assertTrue(sender_matches('alice@example.com', 'alice'))
+        self.assertFalse(sender_matches('Alice <alice@example.com>', 'bob'))
+        self.assertFalse(sender_matches('Alice <alice@example.com>', 'alice@example.org'))
+        self.assertFalse(sender_matches('Huber Urs <u.huber@schule-cham.educanet2.ch>', 'uber'))
+        self.assertTrue(sender_matches('Huber Urs <u.huber@schule-cham.educanet2.ch>', 'huber'))
+        self.assertTrue(sender_matches('Uber <noreply@uber.com>', 'uber'))
+        self.assertTrue(sender_matches('Uber Eats <noreply@uber.com>', 'uber'))
+        self.assertTrue(sender_matches('Alice <alice@example.com>', ''))
+        self.assertTrue(sender_matches('Alice <alice@example.com>', None))
+
+    def test_sender_filter_precise_and_paginated(self):
+        page1 = [raw_row(i, 'Alice <alice@example.com>' if i % 2 == 1 else 'Bob <bob@example.com>') for i in range(1, 101)]
+        page2 = [raw_row(101, 'Alice <alice@example.com>'), raw_row(102, 'Bob <bob@example.com>')]
+        fake = PagedFake([page1, page2])
+        with tempfile.TemporaryDirectory() as tmp:
+            mail = Mail(transport=fake, cache_dir=tmp)
+            result = mail.messages('acct', 'INBOX', sender='alice', limit=2, offset=50)
+            self.assertEqual([r['id'] for r in result], [101])
+            self.assertEqual(len(fake.scripts), 2)
+            # cache: a second call reuses the cached precise page
+            mail.messages('acct', 'INBOX', sender='alice', limit=2, offset=50)
+            self.assertEqual(len(fake.scripts), 2)
+
+    def test_sender_filter_address_query_matches_both(self):
+        fake = PagedFake([[raw_row(1, 'Alice <alice@example.com>'), raw_row(2, 'Bob <bob@example.com>')]])
+        with tempfile.TemporaryDirectory() as tmp:
+            mail = Mail(transport=fake, cache_dir=tmp)
+            result = mail.messages('acct', 'INBOX', sender='example.com', limit=10)
+            self.assertEqual([r['id'] for r in result], [1, 2])
+
     def test_message_roundtrip_and_cache_keys(self):
         fake = Fake([ROW])
         with tempfile.TemporaryDirectory() as tmp:
