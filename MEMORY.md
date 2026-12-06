@@ -1,6 +1,6 @@
 # Maily project memory
 
-Updated: 2026-12-04.
+Updated: 2026-12-06.
 
 ## Purpose and scope
 
@@ -19,7 +19,8 @@ upload/download, rich HTML rendering, or HTTP service.
 - `pyproject.toml`: package version 0.1.0; Python >=3.12; Click >=8.1,<9.
   Console entry point: `maily.cli:cli`.
 - `bin/maily`: checkout entry point, adding `src` to Python's import path.
-- `src/maily/api.py`: public `Mail` API, mailbox path encoding, message
+- `src/maily/api.py`: public `Mail` API, mailbox path encoding, stable
+  `mbox:<account>:<encoded-path>` mailbox IDs (Mail.app exposes none), message
   selection, filtering, read/status/move/send operations. Strict subject/sender
   filtering uses a loose `whose` pre-filter plus precise matching in Python
   over cached 100-row coarse pages (over-fetch keeps limit/offset exact).
@@ -53,6 +54,10 @@ Commands: `accounts`, `mailboxes`, `messages`, `read`, `mark-read`, `flag`,
 - Mailbox paths encode each component as a URL segment. `Work/Clients`
   denotes nesting, while `Work%2FClients` denotes a single name containing `/`.
   Copy paths from mailbox enumeration rather than guessing.
+- Mailbox IDs (`mbox:<account>:<encoded-path>`) are minted deterministically
+  by Maily (Mail.app exposes no id). They are accepted by every `-m` and
+  `--destination` option; with an ID, `-a` is optional and validated. Paths
+  require `-a`.
 - Positive integer message `id` values are scoped to account and mailbox.
   The separate `message_id` field is the RFC Message-ID. Refresh after moving
   because Mail's integer ID may change.
@@ -146,6 +151,21 @@ Caching improvements verified on 2026-12-04:
   mutation invalidation, unavailable storage, malformed envelopes, and macOS
   compilation of generated AppleScript without executing live mutations.
 - `git diff --check` passed. Live performance was not benchmarked.
+
+Mailbox ID support verified on 2026-12-06:
+
+- Mail.app exposes NO mailbox id (`id of mailbox` errors -1728; `id of account`
+  also errors), so Maily mints stable deterministic IDs itself:
+  `mbox:<account_id>:<encoded-path>` (e.g. `mbox:24537199-...:Sent%20Messages`).
+- `mailboxes` output now includes `id` per mailbox (`{id, account, path, unread}`).
+- Every `-m`/`--destination` option accepts either a path (with `-a` required) or
+  a mailbox ID (account embedded; `-a` optional and validated on mismatch).
+  `move --destination` accepts both forms; an explicit `--destination-account`
+  must match the ID's account. Path-based input is unchanged and works with `-a`.
+- All 22 tests pass (5 new), including ID roundtrip, resolution, ID-based
+  messages/read/move, and CLI usage-error vs. ID acceptance. Live read-only
+  checks passed: `mailboxes` lists IDs for all accounts, and `messages` with an
+  ID returns rows without `-a`. Writes were not executed live.
 
 The project is a Git repository with an AGPL-3.0-or-later license. The Git
 history and working-tree status are the source of truth for commit state.

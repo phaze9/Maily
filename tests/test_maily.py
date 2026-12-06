@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 from maily import Mail, MailError
-from maily.api import mailbox_path, path_parts, sender_matches, subject_matches
+from maily.api import mailbox_id, path_parts, parse_mailbox_id, resolve_mailbox, mailbox_path, sender_matches, subject_matches, is_mailbox_id
 from maily.bridge import AppleScript, PRELUDE, literal, timed_script
 from maily.cache import Cache
 from maily.cli import cli
@@ -213,6 +213,68 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(MailError):
                     mail.flag('a', 'INBOX', 1)
             self.assertIsNone(mail.cache.get(['key']))
+
+    def test_mailbox_id_roundtrip_and_resolution(self):
+        mid = mailbox_id('a', 'Work/Clients')
+        self.assertEqual(parse_mailbox_id(mid), ('a', 'Work/Clients'))
+        self.assertEqual(mailbox_id('', 'INBOX'), 'mbox::INBOX')
+        self.assertEqual(parse_mailbox_id('mbox::INBOX'), ('', 'INBOX'))
+        self.assertTrue(is_mailbox_id(mid))
+        self.assertFalse(is_mailbox_id('INBOX'))
+        self.assertEqual(resolve_mailbox('a', 'INBOX'), ('a', 'INBOX'))
+        self.assertEqual(resolve_mailbox(None, mid), ('a', 'Work/Clients'))
+        with self.assertRaises(ValueError):
+            resolve_mailbox(None, 'INBOX')
+        with self.assertRaises(ValueError):
+            resolve_mailbox('b', mid)
+        with self.assertRaises(ValueError):
+            parse_mailbox_id('mbox:')
+
+    def test_mailboxes_output_includes_id(self):
+        fake = Fake([['a', ['INBOX'], 3]])
+        mail = Mail(cache=False, transport=fake)
+        rows = mail.mailboxes('a')
+        self.assertEqual(rows[0]['id'], 'mbox:a:INBOX')
+        self.assertEqual(rows[0]['account'], 'a')
+        self.assertEqual(rows[0]['path'], 'INBOX')
+        self.assertEqual(rows[0]['unread'], 3)
+
+    def test_messages_accept_mailbox_id(self):
+        fake = Fake([ROW])
+        mail = Mail(cache=False, transport=fake)
+        rows = mail.messages(None, 'mbox:a:INBOX')
+        self.assertEqual(rows[0]['account'], 'a')
+        self.assertEqual(rows[0]['mailbox'], 'INBOX')
+        self.assertIn('resolveBox("a", {"INBOX"})', fake.scripts[0])
+
+    def test_read_and_move_accept_mailbox_id(self):
+        fake = Fake([ROW, 'Body', [], []])
+        mail = Mail(cache=False, transport=fake)
+        msg = mail.read(None, 'mbox:a:INBOX', 123)
+        self.assertEqual(msg['account'], 'a')
+        self.assertEqual(msg['mailbox'], 'INBOX')
+        self.assertIn('resolveBox("a", {"INBOX"})', fake.scripts[0])
+        fake2 = Fake([True])
+        mail2 = Mail(cache=False, transport=fake2)
+        result = mail2.move('a', 'mbox:a:INBOX', 123, 'mbox:b:Archive')
+        self.assertEqual(result['destination_account'], 'b')
+        self.assertIn('resolveBox("b", {"Archive"})', fake2.scripts[0])
+        with self.assertRaises(ValueError):
+            mail2.move('a', 'mbox:a:INBOX', 123, 'mbox:b:Archive', destination_account='a')
+        result = mail2.move('a', 'mbox:a:INBOX', 123, 'mbox:b:Archive', destination_account='b')
+        self.assertEqual(result['destination_account'], 'b')
+
+    def test_cli_requires_account_for_path_but_not_id(self):
+        runner = CliRunner()
+        with patch.object(Mail, 'mailboxes', return_value=[{'id': 'mbox:a:INBOX', 'account': 'a', 'path': 'INBOX', 'unread': 0}]):
+            result = runner.invoke(cli, ['--json', 'mailboxes'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(json.loads(result.output)[0]['id'], 'mbox:a:INBOX')
+        with patch.object(Mail, 'messages', return_value=[]):
+            result = runner.invoke(cli, ['--json', 'messages', '-m', 'INBOX'])
+            self.assertEqual(result.exit_code, 2)
+            result = runner.invoke(cli, ['--json', 'messages', '-m', 'mbox:a:INBOX'])
+            self.assertEqual(result.exit_code, 0)
 
     def test_paths_and_validation(self):
         parts = ['Inbox', 'A/B', '100% "日本語"']

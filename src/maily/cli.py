@@ -64,13 +64,19 @@ def accounts(ctx):
 @click.pass_context
 @guarded
 def mailboxes(ctx, account):
-    """Recursively list mailboxes and unread counts."""
+    """Recursively list mailboxes, IDs, and unread counts."""
     output(ctx, ctx.obj["mail"].mailboxes(account))
 
 
 def location(fn):
-    fn = click.option("--mailbox", "-m", required=True, help="Encoded path from mailboxes output.")(fn)
-    return click.option("--account", "-a", required=True, help="Account ID; empty string for On My Mac.")(fn)
+    fn = click.option("--mailbox", "-m", required=True, help="Encoded path from mailboxes output, or a mailbox ID from mailboxes output.")(fn)
+    return click.option("--account", "-a", default=None, help="Account ID; required when using a path (empty string for On My Mac). Ignored and validated when using a mailbox ID.")(fn)
+
+
+def require_account(account, mailbox):
+    from .api import is_mailbox_id
+    if not is_mailbox_id(mailbox) and account is None:
+        raise click.UsageError("--account/-a is required when using an encoded mailbox path; pass a mailbox ID from the mailboxes output to target by ID")
 
 
 def listing(fn):
@@ -98,6 +104,7 @@ def listing(fn):
 @guarded
 def messages(ctx, fetch_all, **kwargs):
     """List or search one mailbox, with bounded output in Mail's native order."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     if fetch_all:
         kwargs["page_size"] = kwargs.pop("limit")
         output(ctx, ctx.obj["mail"].all_messages(**kwargs))
@@ -112,6 +119,7 @@ def messages(ctx, fetch_all, **kwargs):
 @guarded
 def read(ctx, **kwargs):
     """Read a message's text body and recipients."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].read(**kwargs))
 
 
@@ -123,6 +131,7 @@ def read(ctx, **kwargs):
 @guarded
 def mark_read(ctx, **kwargs):
     """Set a message's read status."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].mark_read(**kwargs))
 
 
@@ -134,18 +143,20 @@ def mark_read(ctx, **kwargs):
 @guarded
 def flag(ctx, **kwargs):
     """Set a message's flagged status."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].flag(**kwargs))
 
 
 @cli.command()
 @location
 @click.argument("message_id", type=click.IntRange(1))
-@click.option("--destination", required=True)
+@click.option("--destination", required=True, help="Encoded path or mailbox ID from mailboxes output.")
 @click.option("--destination-account", default=None)
 @click.pass_context
 @guarded
 def move(ctx, **kwargs):
     """Move a message. Refresh the destination to get its current ID."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].move(**kwargs))
 
 
@@ -181,6 +192,7 @@ def clear_cache(ctx):
 @guarded
 def pick(ctx, **kwargs):
     """Fuzzy-pick a message; bat previews metadata. Non-TTY: plain listing."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
     rows = ctx.obj["mail"].messages(**kwargs)
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         output(ctx, rows)

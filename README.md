@@ -46,7 +46,7 @@ For a busy Mail app, use e.g. `--timeout 180`; writes are never retried automati
 | Command | Purpose |
 | --- | --- |
 | `accounts` | List account IDs, names, email addresses, and enabled status |
-| `mailboxes` | Recursively list mailbox paths and unread counts |
+| `mailboxes` | Recursively list mailbox paths, unread counts, and stable IDs |
 | `messages` | List or search one mailbox with filters and pagination |
 | `read` | Fetch one message's text body and To/CC recipients |
 | `mark-read` | Set read or unread status |
@@ -62,6 +62,8 @@ Use `maily COMMAND --help` for each command's options.
 maily --json accounts
 maily --json mailboxes
 maily --json mailboxes --account ACCOUNT_ID
+# Mailboxes can also be addressed by their stable ID, with no account flag:
+maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20 --offset 0
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20 --offset 0
 # Complete audit, beyond 1000 matches; limit is the page size:
 maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --all --loose
@@ -76,10 +78,19 @@ maily pick -a ACCOUNT_ID -m INBOX --limit 100
 maily clear-cache
 ```
 
-Copy account IDs and mailbox paths from the listing results. Account IDs are
-Mail's IDs, not account display names. Use `--account ''` for On My Mac.
-Mailbox paths encode individual components as URL segments: `Work/Clients`
-means nested mailboxes; `Work%2FClients` means one mailbox named `Work/Clients`.
+Copy account IDs and mailbox paths (or stable mailbox IDs) from the listing
+results. Account IDs are Mail's IDs, not account display names. Use `--account ''`
+for On My Mac. Mailbox paths encode individual components as URL segments:
+`Work/Clients` means nested mailboxes; `Work%2FClients` means one mailbox named
+`Work/Clients`.
+
+Mailbox IDs look like `mbox:ACCOUNT_ID:PATH` (e.g. `mbox:ACCOUNT_ID:Sent%20Messages`)
+and are returned by `mailboxes` for every mailbox. Any command that takes `-m`
+accepts either a path (with `-a` required) or an ID (account embedded; `-a`
+optional and validated on mismatch). `move --destination` accepts either form
+too. Mail.app does not expose mailbox IDs, so Maily mints its own deterministic
+ID from the account ID and encoded path; it is stable for the lifetime of the
+mailbox and is what you should paste into scripts.
 Message IDs are Mail's positive integer `id`, scoped to account and mailbox;
 `message_id` in results is the separate RFC Message-ID. Refresh after moving a
 message because its Mail ID may change. `received` uses local time without a
@@ -125,9 +136,10 @@ for account in accounts:
     boxes = mail.mailboxes(account['id'])
     print(account['id'], account['name'], boxes)
 
-# Choose an account ID and encoded mailbox path from the output above.
+# Choose an account ID and encoded mailbox path (or a mailbox ID) from the output above.
 account_id = 'ACCOUNT_ID'
 mailbox = 'INBOX'
+# Or: mailbox_id = 'mbox:ACCOUNT_ID:INBOX'  (account embedded, no account needed)
 try:
     rows = mail.messages(account_id, mailbox, limit=10,
                          subject='invoice', after='2026-12-01')
@@ -141,6 +153,7 @@ except MailError as exc:
 # mail.mark_read(account, mailbox, message_id, read=True)
 # mail.flag(account, mailbox, message_id, flagged=True)
 # mail.move(account, mailbox, message_id, 'Archive', destination_account=other_id)
+# mail.move(account, mailbox, message_id, 'mbox:OTHER_ACCOUNT:Archive')  # ID destination
 # mail.send(to=['recipient@example.com'], subject='Hello', body='Message text')
 ```
 
@@ -158,7 +171,7 @@ rather than returning a partial successful result. Strict mode is the default;
 | Operation | Result |
 | --- | --- |
 | `accounts` | Array of `{id, name, emails, enabled}` |
-| `mailboxes` | Array of `{account, path, unread}` |
+| `mailboxes` | Array of `{id, account, path, unread}` |
 | `messages` | Array of `{id, message_id, subject, sender, received, read, flagged, account, mailbox}` |
 | `read` | One message dictionary, adding `body`, `to`, and `cc` |
 | `mark-read` | `{id, read}` |

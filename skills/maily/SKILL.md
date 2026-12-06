@@ -43,6 +43,11 @@ the himalaya skill instead.
 - Account IDs are Mail's IDs (from `accounts`), not display names. Use
   `--account ''` for On My Mac. Mailbox paths are encoded segments:
   `Work/Clients` = nested mailboxes; `Work%2FClients` = one mailbox named `Work/Clients`.
+- Mailbox IDs (`mbox:ACCOUNT_ID:PATH`, e.g. `mbox:ACCOUNT_ID:Sent%20Messages`) are
+  returned by `mailboxes` and accepted by every `-m`/`--destination` option instead
+  of a path — the account is embedded, `-a` is then optional and validated. Mail.app
+  has no mailbox id, so Maily mints these deterministically from account + path.
+  Prefer IDs in scripts; paths still work with `-a`.
 - Message IDs are Mail's positive integer ids, scoped to account+mailbox;
   `message_id` in results is the RFC Message-ID. Re-list after moving a message.
 - Empty search returns `[]`. Filters combine with AND. Strict subjects use phrase
@@ -66,6 +71,7 @@ the himalaya skill instead.
 maily --json accounts
 maily --json mailboxes
 maily --json mailboxes --account ACCOUNT_ID
+maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20
 maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --loose --all
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
@@ -102,7 +108,7 @@ from maily import Mail, MailError
 mail = Mail(cache=False, timeout=60)
 accounts = mail.accounts()
 boxes = mail.mailboxes(accounts[0]['id'])
-rows = mail.messages(accounts[0]['id'], boxes[0]['path'], limit=10,
+rows = mail.messages(None, boxes[0]['id'], limit=10,
                      subject='invoice', after='2026-12-01')
 if rows:
     msg = mail.read(rows[0]['account'], rows[0]['mailbox'], rows[0]['id'])

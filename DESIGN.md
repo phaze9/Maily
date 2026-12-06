@@ -84,7 +84,10 @@ Notes/Reminders:
 - CLI: Python + click (mirror memo), entry `bin/maily` and installed `maily`.
 - Public Python API: `maily.Mail`; machine-readable CLI output via `--json`.
 - AppleScript Foundation JSON serialization preserves arbitrary message text.
-- Account-scoped encoded mailbox paths and integer message IDs avoid fuzzy targeting.
+- Account-scoped encoded mailbox paths and integer message IDs avoid fuzzy
+  targeting. Because Mail.app exposes no mailbox id (verified: `id of mailbox`
+  errors), Maily mints stable `mbox:<account>:<encoded-path>` IDs from the
+  account ID and encoded path; commands accept either the ID or a path.
 - AppleScript per operation: list mailboxes, list messages in a mailbox,
   search (by subject/sender/date), read body, move/flag/mark-read, send.
 - Private atomic JSON metadata cache (300-second TTL), bypass with `--no-cache`;

@@ -12,6 +12,45 @@ def mailbox_path(parts):
     return "/".join(quote(part, safe="") for part in parts)
 
 
+MAILBOX_ID_PREFIX = "mbox:"
+
+
+def mailbox_id(account, path):
+    """Stable, self-describing ID for a mailbox: account + encoded path."""
+    return f"{MAILBOX_ID_PREFIX}{account}:{path}"
+
+
+def parse_mailbox_id(value):
+    """Return (account, path) if value is a mailbox ID, else None."""
+    if not isinstance(value, str) or not value.startswith(MAILBOX_ID_PREFIX):
+        return None
+    parts = value.split(":", 2)
+    if len(parts) != 3 or not parts[2]:
+        raise ValueError("Malformed mailbox ID")
+    return parts[1], parts[2]
+
+
+def is_mailbox_id(value):
+    return isinstance(value, str) and value.startswith(MAILBOX_ID_PREFIX)
+
+
+def resolve_mailbox(account, mailbox):
+    """Resolve a mailbox argument to (account, encoded path).
+
+    Accepts either an encoded path (account required) or a mailbox ID from the
+    mailboxes output (account embedded in the ID; must match account if given).
+    """
+    parsed = parse_mailbox_id(mailbox)
+    if parsed is not None:
+        id_account, path = parsed
+        if account is not None and account != id_account:
+            raise ValueError("Account does not match the mailbox ID's account")
+        return id_account, path
+    if account is None:
+        raise ValueError("An account ID is required when targeting a mailbox by path")
+    return account, mailbox
+
+
 def path_parts(path):
     parts = [unquote(part) for part in path.split("/")]
     if not path or any(not part for part in parts):
@@ -120,7 +159,7 @@ tell application "Mail" to return account id aid
 end accountParent
 '''
         rows = self._query(["mailboxes", account], script)
-        return [{"account": a, "path": mailbox_path(p), "unread": u} for a, p, u in rows]
+        return [{"id": mailbox_id(a, mailbox_path(p)), "account": a, "path": mailbox_path(p), "unread": u} for a, p, u in rows]
 
     @staticmethod
     def _box(account, mailbox):
@@ -143,6 +182,7 @@ end accountParent
         """
         if not isinstance(limit, int) or not 1 <= limit <= 1000 or not isinstance(offset, int) or offset < 0:
             raise ValueError("limit must be 1..1000 and offset nonnegative")
+        account, mailbox = resolve_mailbox(account, mailbox)
         subject = subject.strip() if subject is not None else None
         sender = sender.strip() if sender is not None else None
         filters = []
@@ -251,6 +291,7 @@ return my jsonOutput(rows)
         return self._query(key, script)
 
     def read(self, account, mailbox, message_id):
+        account, mailbox = resolve_mailbox(account, mailbox)
         script = self._target(account, mailbox, message_id) + '''tell application "Mail"
 set rowData to my messageRow(m)
 set bodyText to content of m
@@ -265,6 +306,7 @@ return my jsonOutput({rowData, bodyText, tos, ccs})
     def _target(self, account, mailbox, message_id):
         if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
             raise ValueError("message_id must be a positive Mail integer ID")
+        account, mailbox = resolve_mailbox(account, mailbox)
         return self._box(account, mailbox) + f'''tell application "Mail"
 set matches to (messages of b whose id is {message_id})
 if (count of matches) is not 1 then error "Message not found or ambiguous; refresh the mailbox listing"
@@ -285,9 +327,17 @@ end tell
         return {"id": message_id, prop.replace(" status", ""): value}
 
     def move(self, account, mailbox, message_id, destination, *, destination_account=None):
-        target_account = account if destination_account is None else destination_account
+        account, mailbox = resolve_mailbox(account, mailbox)
+        parsed_dest = parse_mailbox_id(destination)
+        if parsed_dest is not None:
+            target_account, dest_path = parsed_dest
+            if destination_account is not None and destination_account != target_account:
+                raise ValueError("Destination account does not match the destination mailbox ID's account")
+        else:
+            target_account = account if destination_account is None else destination_account
+            dest_path = destination
         script = self._target(account, mailbox, message_id)
-        script += f'set dest to my resolveBox({q(target_account)}, {q(path_parts(destination))})\n'
+        script += f'set dest to my resolveBox({q(target_account)}, {q(path_parts(dest_path))})\n'
         script += 'tell application "Mail" to move m to dest\nreturn my jsonOutput({true})'
         self._write(script)
         return {"moved": True, "destination_account": target_account, "destination": destination}
