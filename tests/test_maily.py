@@ -239,6 +239,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows[0]['path'], 'INBOX')
         self.assertEqual(rows[0]['unread'], 3)
 
+    def test_mailboxes_hide_system_folders_by_default(self):
+        fake = Fake([['a', ['INBOX'], 3], ['a', ['[Gmail]', 'All Mail'], 1], ['a', ['[Imap]', 'Drafts'], 2]])
+        mail = Mail(cache=False, transport=fake)
+        rows = mail.mailboxes('a')
+        self.assertEqual([r['path'] for r in rows], ['INBOX'])
+        rows = mail.mailboxes('a', include_system=True)
+        self.assertEqual([r['path'] for r in rows], ['INBOX', '%5BGmail%5D/All%20Mail', '%5BImap%5D/Drafts'])
+
+    def test_cli_mailboxes_include_system_flag(self):
+        runner = CliRunner()
+        with patch.object(Mail, 'mailboxes', return_value=[{'id': 'mbox:a:[Gmail]/All%20Mail', 'account': 'a', 'path': '[Gmail]/All%20Mail', 'unread': 0}]) as mb:
+            result = runner.invoke(cli, ['--json', 'mailboxes'])
+            self.assertEqual(result.exit_code, 0)
+            mb.assert_called_once_with(None, include_system=False)
+            result = runner.invoke(cli, ['--json', 'mailboxes', '--include-system'])
+            self.assertEqual(result.exit_code, 0)
+            mb.assert_called_with(None, include_system=True)
+
     def test_messages_accept_mailbox_id(self):
         fake = Fake([ROW])
         mail = Mail(cache=False, transport=fake)

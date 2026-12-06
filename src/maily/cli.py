@@ -61,11 +61,12 @@ def accounts(ctx):
 
 @cli.command()
 @click.option("--account", default=None, help="Account ID; empty string selects On My Mac.")
+@click.option("--include-system", is_flag=True, help="Include bracketed pseudo-folder mailboxes ([Gmail], [Imap], ...) hidden by default.")
 @click.pass_context
 @guarded
-def mailboxes(ctx, account):
+def mailboxes(ctx, account, include_system):
     """Recursively list mailboxes, IDs, and unread counts."""
-    output(ctx, ctx.obj["mail"].mailboxes(account))
+    output(ctx, ctx.obj["mail"].mailboxes(account, include_system=include_system))
 
 
 def location(fn):

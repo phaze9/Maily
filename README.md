@@ -46,7 +46,7 @@ For a busy Mail app, use e.g. `--timeout 180`; writes are never retried automati
 | Command | Purpose |
 | --- | --- |
 | `accounts` | List account IDs, names, email addresses, and enabled status |
-| `mailboxes` | Recursively list mailbox paths, unread counts, and stable IDs |
+| `mailboxes` | Recursively list mailbox paths, unread counts, and stable IDs (bracketed pseudo-folders like `[Gmail]`/`[Imap]` hidden by default; `--include-system` to include) |
 | `messages` | List or search one mailbox with filters and pagination |
 | `read` | Fetch one message's text body and To/CC recipients |
 | `mark-read` | Set read or unread status |
@@ -160,6 +160,9 @@ except MailError as exc:
 All methods return JSON-compatible dictionaries/lists and raise `MailError`
 for transport failures or `ValueError` for invalid inputs. `mailboxes(None)`
 lists all accounts plus local mailboxes; `mailboxes('')` lists local mailboxes.
+Bracketed pseudo-folder mailboxes (first path segment starts with `[`, e.g.
+`[Gmail]/All Mail`, `[Imap]/Drafts`) are hidden by default; pass
+`include_system=True` / `--include-system` to include them.
 `messages` supports `limit`, `offset`, `subject`, `sender`, `after`, `before`,
 and `unread`. `mail.all_messages(account, mailbox, page_size=100, **filters)`
 fetches all matches beyond the single-page cap and raises on any failed page

@@ -58,6 +58,12 @@ def path_parts(path):
     return parts
 
 
+def is_system_mailbox_path(path):
+    """Bracketed pseudo-folders ([Gmail], [Imap], [Archive], [Spam], ...) are system mailboxes."""
+    first = unquote(path.split("/", 1)[0]) if path else ""
+    return first.startswith("[")
+
+
 def normalized_subject(value):
     """Treat typographic dashes consistently."""
     return "".join("-" if unicodedata.category(c) == "Pd" or c == "−" else c
@@ -140,8 +146,12 @@ return my jsonOutput(rows)
 ''')
         return [dict(zip(("id", "name", "emails", "enabled"), r)) for r in rows]
 
-    def mailboxes(self, account=None):
-        """List recursively; account='' selects On My Mac, None selects all."""
+    def mailboxes(self, account=None, *, include_system=False):
+        """List recursively; account='' selects On My Mac, None selects all.
+
+        Bracketed pseudo-folder mailboxes ([Gmail], [Imap], ...) are hidden by
+        default; pass include_system=True to include them.
+        """
         script = 'set rows to {}\n'
         if account is None:
             script += '''tell application "Mail" to set accountIDs to id of every account
@@ -159,7 +169,10 @@ tell application "Mail" to return account id aid
 end accountParent
 '''
         rows = self._query(["mailboxes", account], script)
-        return [{"id": mailbox_id(a, mailbox_path(p)), "account": a, "path": mailbox_path(p), "unread": u} for a, p, u in rows]
+        result = [{"id": mailbox_id(a, mailbox_path(p)), "account": a, "path": mailbox_path(p), "unread": u} for a, p, u in rows]
+        if not include_system:
+            result = [row for row in result if not is_system_mailbox_path(row["path"])]
+        return result
 
     @staticmethod
     def _box(account, mailbox):

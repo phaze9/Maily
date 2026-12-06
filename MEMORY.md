@@ -51,6 +51,8 @@ Commands: `accounts`, `mailboxes`, `messages`, `read`, `mark-read`, `flag`,
 - Use exact account IDs from `accounts`, not account display names.
   `mailboxes(None)` lists all accounts plus local mailboxes;
   `mailboxes('')` / `--account ''` selects On My Mac.
+  Bracketed pseudo-folder mailboxes (e.g. `[Gmail]`, `[Imap]`) are hidden by
+  default; pass `include_system=True` / `--include-system` to include them.
 - Mailbox paths encode each component as a URL segment. `Work/Clients`
   denotes nesting, while `Work%2FClients` denotes a single name containing `/`.
   Copy paths from mailbox enumeration rather than guessing.
