@@ -44,6 +44,63 @@ def raw_row(i, sender):
 
 
 class Tests(unittest.TestCase):
+    def test_bulk_move_batches_and_uncertain_transport(self):
+        refs = [Mail.message_reference(Mail._message(raw_row(i, 'sender'), 'a', 'INBOX'))
+                for i in range(105)]
+        plan = dict(version=1, destination_account='b', destination='Trash', messages=refs)
+        fake = PagedFake([[["completed", ""]] * 50, [["completed", ""]] * 50,
+                          [["completed", ""]] * 5])
+        mail = Mail(cache=False, transport=fake)
+        result = mail.apply_move_plan(plan)
+        self.assertFalse(result['stopped'])
+        self.assertEqual(len(result['outcomes']), 105)
+        self.assertEqual(len(fake.scripts), 3)
+        self.assertEqual(fake.scripts[0].count('tell application "Mail" to move m to dest'), 50)
+        self.assertLess(fake.scripts[0].index('MAILY_AMBIGUOUS'), fake.scripts[0].index('move m'))
+        self.assertIn('resolveBox("b", {"Trash"})', fake.scripts[0])
+        with patch.object(mail, '_write', side_effect=[[["completed", ""]] * 50, MailError('timeout')]) as write:
+            result = mail.apply_move_plan(plan)
+        self.assertEqual(write.call_count, 2)
+        self.assertEqual([r['status'] for r in result['outcomes']],
+                         ['completed'] * 50 + ['uncertain'] * 50 + ['not_attempted'] * 5)
+        fake = Fake([["completed", ""], ["ambiguous", "duplicate"], ["not_attempted", ""]])
+        mail = Mail(cache=False, transport=fake)
+        result = mail.apply_move_plan(dict(plan, messages=refs[:5]), batch_size=3)
+        self.assertEqual([r['status'] for r in result['outcomes']],
+                         ['completed', 'ambiguous', 'not_attempted', 'not_attempted', 'not_attempted'])
+        self.assertEqual(len(fake.scripts), 1)
+
+    def test_bulk_move_preflight_preview_and_cli(self):
+        ref = Mail.message_reference(Mail._message(ROW, 'a', 'INBOX'))
+        plan = dict(version=1, destination_account='b', destination='Archive', messages=[ref])
+        fake = Fake([])
+        mail = Mail(cache=False, transport=fake)
+        for invalid in (dict(plan, messages=[ref, {}]), dict(plan, messages=[ref, ref]),
+                        dict(plan, destination_account='a', destination='INBOX'),
+                        dict(plan, messages=[ref, dict(ref, subject='bad\x00')])):
+            with self.assertRaises(ValueError):
+                mail.apply_move_plan(invalid)
+        for size in (0, 101, True, 1.5):
+            with self.assertRaises(ValueError):
+                mail.apply_move_plan(plan, batch_size=size)
+        self.assertEqual(fake.scripts, [])
+        self.assertEqual(mail.apply_move_plan(dict(plan, messages=[])), {'outcomes': [], 'stopped': False})
+        with patch.object(Mail, 'all_messages', return_value=[dict(ref, id=123)]) as listing:
+            preview = mail.preview_move('a', 'INBOX', destination='mbox:b:Archive', subject='invoice')
+            self.assertEqual(preview, plan)
+            self.assertEqual(listing.call_args.kwargs['subject'], 'invoice')
+        fake.response = None
+        self.assertEqual(mail.apply_move_plan(plan)['outcomes'][0]['status'], 'uncertain')
+        with CliRunner().isolated_filesystem():
+            Path('plan.json').write_text(json.dumps(plan))
+            with patch.object(Mail, 'apply_move_plan', return_value={'outcomes': [], 'stopped': True}):
+                result = CliRunner().invoke(cli, ['--json', 'apply-move-plan', 'plan.json', '--batch-size', '10'])
+                self.assertEqual(result.exit_code, 1)
+            with patch.object(Mail, 'preview_move', return_value=plan):
+                result = CliRunner().invoke(cli, ['preview-move', '-a', 'a', '-m', 'INBOX', '--destination', 'Archive'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(json.loads(result.output), plan)
+
     def test_verified_references_and_frozen_trash_plan(self):
         fake = Fake([True])
         mail = Mail(cache=False, transport=fake)
@@ -397,6 +454,9 @@ class Tests(unittest.TestCase):
         ref = mail.message_reference(mail._message(ROW, 'a', 'INBOX'))
         mail.move('a', 'INBOX', ref, 'Trash')
         mail.move('a', 'INBOX', dict(ref, message_id=''), 'Trash')
+        fake.response = [["completed", ""], ["completed", ""]]
+        mail.apply_move_plan(dict(version=1, destination_account='b', destination='Trash',
+                                  messages=[ref, dict(ref, message_id='', subject='other')]))
         fake.response = [True]
         mail.send(to=['a@example.test'], cc=['b@example.test'], bcc=['c@example.test'], sender='me@example.test', subject='"\\\n', body='Hello\n世界')
         with tempfile.TemporaryDirectory() as tmp:

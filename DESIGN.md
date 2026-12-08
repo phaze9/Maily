@@ -131,6 +131,25 @@ The first failure stops further writes. The CLI returns structured outcomes
 and exits 1 for a stopped plan. There are no automatic retries or rollback;
 reconciliation requires fresh source/destination inspection before another plan.
 
+## General bulk move plans
+
+`preview_move` freezes uncached all-page search results for any explicit mailbox.
+`apply_move_plan` also accepts version-1 trash plans or manually selected verified
+references. It validates and AppleScript-encodes every reference before writing,
+rejecting duplicates and source/destination equality. It emits bounded scripts
+(default 50 references, maximum 100) to amortize process startup and resolves the
+destination once per invocation. Each reference is freshly verified just before
+its individual move, avoiding mutable list indices and stale Mail integer IDs.
+This reduces transport overhead; Mail still receives individual verified moves.
+
+The script catches each operation's error, stops later operations in the batch,
+and returns only captured status data after moving (no reads of moved objects).
+A received result preserves the completed prefix. A transport failure or malformed
+response makes the entire in-flight batch uncertain; later batches stop. The
+executor never retries. Cache invalidation runs even after transport failure.
+All results use the status vocabulary above, and a stopped CLI execution exits 1.
+The older `apply_trash_plan` retains its per-message execution behavior for compatibility.
+
 ## Reference approach
 
 The original reference was memo 0.7.0's Notes/Reminders integration: Python +

@@ -272,3 +272,46 @@ The first failure stops the plan; CLI exits 1 while retaining per-message result
 `completed` means Mail accepted the move, not confirmed server synchronization.
 No writes are retried. After an uncertain result, inspect source and destination
 with fresh listings before creating a new plan; do not blindly reapply the old one.
+
+## Bulk moves to any folder
+
+Use a fixed preview followed by batched execution for large selections. Get the
+actual destination ID from `mailboxes` (`--include-system` also shows bracketed
+folders). Trash is an explicit destination like any other folder; moving there
+does not permanently delete mail.
+
+```bash
+maily preview-move -m mbox:ACCOUNT_ID:INBOX --sender example.com \
+  --destination mbox:ACCOUNT_ID:Archive > move-plan.json
+# Inspect the messages and destination in move-plan.json before applying.
+maily --json apply-move-plan move-plan.json --batch-size 50 > move-result.json
+```
+
+Replace the destination with the actual Trash mailbox ID to move to Trash.
+Cross-account and On My Mac destinations are supported. `preview-move` accepts
+the same subject, sender, date, unread and strict/loose filters as `messages`;
+without filters it selects the whole source mailbox. It always reads fresh
+metadata and fetches all matching pages. `--limit` sets page size, not total
+selection size; `--offset` skips initial matches. Concurrent mailbox changes
+can affect pagination, so inspect the preview. Plan files contain mail metadata.
+
+Python: `plan = mail.preview_move(account, mailbox, destination=destination,
+sender="example.com")`, then `result = mail.apply_move_plan(plan, batch_size=50)`.
+A plan's `messages` can also contain explicitly selected listing dictionaries
+or verified references, including references from multiple source folders.
+Version-1 trash plans can be passed to `apply-move-plan` too.
+
+Execution validates the entire plan before writing and verifies each message's
+identity immediately before its move. Batches use one AppleScript invocation
+for up to 50 messages by default (configurable 1–100). Each result has a
+`reference` and `status`: `completed`, `missing`, `ambiguous`, `uncertain`, or
+`not_attempted`. The first failure stops further writes; the CLI emits results
+and exits 1. Cache metadata is invalidated after every attempted batch.
+
+If a timeout or invalid response loses a batch's outcomes, **every reference in
+that batch is uncertain**, even if some moves completed or were never attempted.
+Later batches are not attempted. Never reapply the original plan blindly:
+inspect fresh source and destination listings and create a new selection.
+There are no automatic retries or rollback. `completed` means Mail accepted
+the move, not confirmed server synchronization. The timeout applies per batch;
+reduce batch size for slow accounts. Live move performance has not been benchmarked.

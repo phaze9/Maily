@@ -193,6 +193,32 @@ def move(ctx, **kwargs):
     output(ctx, ctx.obj["mail"].move(**kwargs))
 
 
+@cli.command("preview-move")
+@listing
+@click.option("--destination", required=True, help="Any destination path or mailbox ID, including Trash.")
+@click.option("--destination-account", default=None)
+@click.pass_context
+@guarded
+def preview_move(ctx, **kwargs):
+    """Preview all matching messages as a fixed JSON move plan; never writes."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    kwargs["page_size"] = kwargs.pop("limit")
+    click.echo(json.dumps(ctx.obj["mail"].preview_move(**kwargs), ensure_ascii=False))
+
+
+@cli.command("apply-move-plan")
+@click.argument("plan_file", type=click.File("r", encoding="utf-8"))
+@click.option("--batch-size", default=50, type=click.IntRange(1, 100), show_default=True)
+@click.pass_context
+@guarded
+def apply_move_plan(ctx, plan_file, batch_size):
+    """Move only frozen plan references, in bounded batches."""
+    result = ctx.obj["mail"].apply_move_plan(json.load(plan_file), batch_size=batch_size)
+    output(ctx, result)
+    if result["stopped"]:
+        ctx.exit(1)
+
+
 @cli.command("trash-by-sender")
 @location
 @click.option("--sender", required=True)

@@ -48,6 +48,8 @@ the himalaya skill instead.
   of a path — the account is embedded, `-a` is then optional and validated. Mail.app
   has no mailbox id, so Maily mints these deterministically from account + path.
   Prefer IDs in scripts; paths still work with `-a`.
+- `mailboxes` hides bracketed pseudo-folder mailboxes (`[Gmail]`, `[Imap]`, ...) by
+  default; pass `--include-system` / `include_system=True` to include them.
 - Message IDs are Mail's positive integer ids, scoped to account+mailbox;
   `message_id` in results is the RFC Message-ID. Re-list after moving a message.
 - Empty search returns `[]`. Filters combine with AND. Strict subjects use phrase
@@ -114,21 +116,31 @@ if rows:
     msg = mail.read(rows[0]['account'], rows[0]['mailbox'], rows[0]['id'])
 ```
 
-## Raw osascript fallback (when Maily times out)
+## Bulk moves (any folder, including Trash)
 
-When Mail's AppleEvent times out (-1712) and Maily cannot complete, fall back
-to raw `osascript` with exact message IDs (e.g. `every message of mbox whose
-message id contains tid`). Known pitfalls from a real cleanup:
+Use a fixed plan for large selections. Discover the actual destination mailbox
+ID first; use `mailboxes --include-system` for bracketed folders.
 
-- After a `move`, reading `subject` of the moved message inside the same `try`
-  block can throw a coercion error (`Can't make «class subj» ... into type
-  Unicode text`). The `on error` handler then prints a misleading
-  `MOVE FAILED` even though the move succeeded and the counter incremented.
-  Capture the subject and other metadata BEFORE the move; only concatenate
-  afterwards, or drop the subject from the success path entirely.
-- Counters and error lines are not proof — verify with a post-move count in
-  the destination mailbox (and confirm 0 remain in the source).
-- Post-move Mail integer IDs are not stable; re-list or verify by message id.
+```bash
+maily preview-move -m mbox:ACCOUNT_ID:INBOX --sender example.com \
+  --destination mbox:ACCOUNT_ID:Archive > move-plan.json
+maily --json apply-move-plan move-plan.json --batch-size 50 > move-result.json
+```
+
+Inspect the preview's references and destination against the user's requested
+scope before applying. Without filters, preview selects the entire mailbox.
+Preview reads uncached metadata and all pages; `--limit` controls page size.
+Use the account's actual Trash mailbox ID to trash; no permanent deletion occurs.
+Cross-account destinations are supported. Selection references use RFC Message-ID,
+subject, sender and received time together; raw integer IDs are unsafe for bulk work.
+
+Execution verifies every reference immediately before moving, uses bounded
+batches (default 50, range 1–100), and stops on the first failure. Preserve the
+JSON outcome report: `completed` means accepted by Mail; `missing`, `ambiguous`,
+`uncertain`, and `not_attempted` require inspection. A lost response makes the
+whole in-flight batch uncertain. Never retry the original plan blindly or fall
+back to raw osascript: inspect fresh source/destination listings, then build a
+new plan for confirmed remaining messages. Reduce batch size for slow mailboxes.
 
 ## Notes
 

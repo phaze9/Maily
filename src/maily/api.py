@@ -356,6 +356,96 @@ set m to item 1 of verified
 end tell
 '''
 
+    def preview_move(self, account, mailbox, *, destination, destination_account=None,
+                     page_size=100, **filters):
+        """Freeze an uncached selection for a move to any explicit mailbox."""
+        account, mailbox = resolve_mailbox(account, mailbox)
+        dest_account, dest_path = resolve_mailbox(
+            (None if is_mailbox_id(destination) else account) if destination_account is None else destination_account,
+            destination)
+        path_parts(dest_path)
+        if (account, mailbox) == (dest_account, dest_path):
+            raise ValueError("Source and destination must differ")
+        rows = Mail(cache=False, transport=self.transport).all_messages(
+            account, mailbox, page_size=page_size, **filters)
+        refs = [self.message_reference(row) for row in rows]
+        unique = {tuple(ref.values()): ref for ref in refs}
+        return {"version": 1, "destination_account": dest_account,
+                "destination": dest_path, "messages": list(unique.values())}
+
+    def apply_move_plan(self, plan, *, batch_size=50):
+        """Move frozen references in bounded invocations; never retry a write.
+
+        A lost batch response makes every reference in that batch uncertain,
+        including ones that may not have been attempted. Later batches stop.
+        """
+        if type(batch_size) is not int or not 1 <= batch_size <= 100:
+            raise ValueError("batch_size must be 1..100")
+        if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != 1 or not isinstance(plan.get("messages"), list):
+            raise ValueError("Invalid move plan")
+        account, destination = resolve_mailbox(plan.get("destination_account"), plan.get("destination"))
+        if not isinstance(account, str):
+            raise ValueError("Destination account must be a string")
+        dest = f'set dest to my resolveBox({q(account)}, {q(path_parts(destination))})\n'
+        refs = [self.message_reference(row) for row in plan["messages"]]
+        seen = set()
+        # Validate and encode ALL references before the first write, including NULs.
+        targets = []
+        for ref in refs:
+            key = tuple(ref.values())
+            if key in seen:
+                raise ValueError("Duplicate reference in move plan")
+            seen.add(key)
+            if (ref["account"], ref["mailbox"]) == (account, destination):
+                raise ValueError("Source and destination must differ")
+            targets.append(self._reference_target(ref["account"], ref["mailbox"], ref))
+        outcomes = []
+        stopped = False
+        for start in range(0, len(refs), batch_size):
+            batch = refs[start:start + batch_size]
+            if stopped:
+                outcomes.extend({"reference": ref, "status": "not_attempted"} for ref in batch)
+                continue
+            script = dest + 'set results to {}\nset halted to false\n'
+            for target in targets[start:start + batch_size]:
+                script += '''if halted then
+set end of results to {"not_attempted", ""}
+else
+set moving to false
+try
+''' + target + '''set moving to true
+tell application "Mail" to move m to dest
+set end of results to {"completed", ""}
+on error detail number errnum
+set outcome to "uncertain"
+if not moving then
+if detail contains "MAILY_MISSING:" then set outcome to "missing"
+if detail contains "MAILY_AMBIGUOUS:" then set outcome to "ambiguous"
+end if
+set end of results to {outcome, detail}
+set halted to true
+end try
+end if
+'''
+            script += 'return my jsonOutput(results)'
+            try:
+                rows = self._write(script)
+                allowed = {"completed", "missing", "ambiguous", "uncertain", "not_attempted"}
+                if (not isinstance(rows, list) or len(rows) != len(batch)
+                        or any(not isinstance(row, list) or len(row) != 2
+                               or not isinstance(row[0], str) or row[0] not in allowed
+                               or not isinstance(row[1], str) for row in rows)):
+                    raise MailError("Invalid batch response; inspect Mail before retrying")
+            except MailError as exc:
+                rows = [["uncertain", str(exc)] for _ in batch]
+            for ref, (status, detail) in zip(batch, rows):
+                result = {"reference": ref, "status": status}
+                if detail:
+                    result["error"] = detail
+                outcomes.append(result)
+                stopped = stopped or status != "completed"
+        return {"outcomes": outcomes, "stopped": stopped}
+
     def preview_trash_by_sender(self, account, mailbox, *, sender, destination, destination_account=None, strict=True):
         """Read-only fixed snapshot. Destination is an explicitly selected Trash mailbox."""
         if not isinstance(sender, str) or not sender.strip():
