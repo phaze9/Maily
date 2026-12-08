@@ -43,7 +43,7 @@ def output(ctx, value):
 @click.group()
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON results (and runtime errors).")
 @click.option("--no-cache", is_flag=True, help="Bypass metadata cache.")
-@click.option("--timeout", default=60, type=click.IntRange(1), show_default=True)
+@click.option("--timeout", default=180, type=click.IntRange(1), show_default=True)
 @click.version_option("0.1.0")
 @click.pass_context
 def cli(ctx, as_json, no_cache, timeout):

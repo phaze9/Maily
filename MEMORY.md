@@ -1,6 +1,6 @@
 # Maily project memory
 
-Updated: 2026-12-06.
+Updated: 2026-12-08.
 
 ## Purpose and scope
 
@@ -29,7 +29,17 @@ upload/download, rich HTML rendering, or HTTP service.
   The loose path is unchanged.
 - `src/maily/bridge.py`: AppleScript generation helpers and `osascript -`
   subprocess transport. Foundation JSON serialization preserves multiline and
-  quoted content. No shell interpolation. Default operation timeout: 60 seconds.
+  quoted content. No shell interpolation. Default operation timeout: 180
+  seconds (the full mailboxes walk takes ~60 s; earlier 60 s default timed
+  out). Path construction: recursive `walkBoxes` always resolves direct
+  children via `directChildren` — never the account root inside recursion
+  (that caused infinite recursion / stack overflow on the On My Mac account).
+  `mailboxes of <account>` is flattened (direct + nested mailboxes), so
+  `directChildren` keeps resolvable direct children (fresh `mailbox ... of
+  parentBox` objects, deduped by name) plus virtual top-level mailboxes not
+  reachable from any direct child (Starred, Spam, Sent Mail, Trash), excluding
+  subtree members via `collectSubtreeNames`. References from a flattened
+  listing fail inside recursion; fresh objects by name are required.
 - `src/maily/cache.py`: atomic JSON metadata cache, default 300-second TTL,
   under `~/.cache/maily`; new directories 0700, files 0600. Malformed cache
   envelopes are treated as misses; cache write I/O errors do not fail reads.
@@ -168,6 +178,27 @@ Mailbox ID support verified on 2026-12-06:
   messages/read/move, and CLI usage-error vs. ID acceptance. Live read-only
   checks passed: `mailboxes` lists IDs for all accounts, and `messages` with an
   ID returns rows without `-a`. Writes were not executed live.
+
+Mailbox path completeness and timeout verified on 2026-12-08:
+
+- `mailboxes` now emits complete paths from the account root to the folder:
+  276 rows across all 6 accounts (On My Mac included), 160 nested paths, 0
+  duplicates. Nested paths verified in both the encoded output and round-trip
+  through `path_parts`.
+- Fixed the stack overflow on the On My Mac account: `walkBoxes` used the
+  account root inside recursion (`mailboxes of application "Mail"`), recursing
+  SendLater → root → SendLater forever. The `accountID is ""` special case is
+  gone; recursion always goes through `directChildren`, which resolves
+  `mailbox ... of application "Mail"` for On My Mac (all 3 mailboxes resolve).
+- `directChildren` also filters flattened `mailboxes of <account>` (direct +
+  nested) to direct children plus unreached virtual mailboxes, with fresh
+  mailbox objects per child (references from the flattened listing returned 0
+  rows inside recursion) and name-based dedup.
+- Default timeout raised 60 s → 180 s in both `cli.py` (`--timeout`) and
+  `api.py` (`Mail(timeout=...)`); the full walk takes ~63 s un-cached.
+- 25 tests pass (one new: nested-path emission and round-trip). The full
+  live walk was executed with no `--timeout` flag and exited 0.
+- Writes were not executed live; mailbox enumeration is read-only.
 
 The project is a Git repository with an AGPL-3.0-or-later license. The Git
 history and working-tree status are the source of truth for commit state.

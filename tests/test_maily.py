@@ -247,6 +247,15 @@ class Tests(unittest.TestCase):
         rows = mail.mailboxes('a', include_system=True)
         self.assertEqual([r['path'] for r in rows], ['INBOX', '%5BGmail%5D/All%20Mail', '%5BImap%5D/Drafts'])
 
+    def test_mailboxes_output_includes_full_nested_path(self):
+        fake = Fake([['a', ['INBOX'], 3], ['a', ['Work', 'Clients', 'Acme'], 1], ['a', ['Work'], 2]])
+        mail = Mail(cache=False, transport=fake)
+        rows = mail.mailboxes('a')
+        self.assertEqual([r['path'] for r in rows], ['INBOX', 'Work/Clients/Acme', 'Work'])
+        self.assertEqual(rows[1]['id'], 'mbox:a:Work/Clients/Acme')
+        # Round-trip: the encoded path must resolve back to the original parts.
+        self.assertEqual(path_parts(rows[1]['path']), ['Work', 'Clients', 'Acme'])
+
     def test_cli_mailboxes_include_system_flag(self):
         runner = CliRunner()
         with patch.object(Mail, 'mailboxes', return_value=[{'id': 'mbox:a:[Gmail]/All%20Mail', 'account': 'a', 'path': '[Gmail]/All%20Mail', 'unread': 0}]) as mb:

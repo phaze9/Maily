@@ -39,9 +39,9 @@ Global options (`--json`, `--no-cache`, `--timeout SECONDS`) go before the comma
 Use `--json` for agents. Successful results are JSON dictionaries or arrays;
 runtime failures return an `error` dictionary and exit 1. Click argument/usage
 errors use stderr and exit 2. An empty search returns `[]`. The default
-AppleEvent timeout is 60 seconds per operation. `--timeout` sets both Mail’s
+AppleEvent timeout is 180 seconds per operation. `--timeout` sets both Mail’s
 AppleEvent deadline and the subprocess deadline (with five seconds for cleanup).
-For a busy Mail app, use e.g. `--timeout 180`; writes are never retried automatically.
+Writes are never retried automatically.
 
 | Command | Purpose |
 | --- | --- |
@@ -66,7 +66,7 @@ maily --json mailboxes --account ACCOUNT_ID
 maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20 --offset 0
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20 --offset 0
 # Complete audit, beyond 1000 matches; limit is the page size:
-maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --all --loose
+maily --json --no-cache messages -a ACCOUNT_ID -m INBOX --sender galaxus --all --loose
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
   --after 2026-12-01 --before 2027-01-01 --unread
 maily --json read -a ACCOUNT_ID -m INBOX 123
@@ -130,7 +130,7 @@ are fetched only by `read` or after selection.
 ```python
 from maily import Mail, MailError
 
-mail = Mail(cache=False, timeout=60)
+mail = Mail(cache=False, timeout=180)
 accounts = mail.accounts()
 for account in accounts:
     boxes = mail.mailboxes(account['id'])

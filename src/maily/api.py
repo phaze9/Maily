@@ -114,7 +114,7 @@ def sender_matches(sender, query):
 
 
 class Mail:
-    def __init__(self, *, cache=True, cache_dir=None, ttl=300, timeout=60, transport=None):
+    def __init__(self, *, cache=True, cache_dir=None, ttl=300, timeout=180, transport=None):
         self.transport = transport or AppleScript(timeout)
         self.cache = Cache(cache_dir, ttl) if cache else None
 

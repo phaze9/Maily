@@ -1,7 +1,8 @@
 # Maily — DESIGN.md
 
-Status: initial Maily CLI and Python API implemented (2026-12-02). This file documents how `memo`
-implements Apple Notes/Reminders access, as the reference pattern for a Mail
+Status: initial Maily CLI and Python API implemented (2026-12-02); mailbox path
+completeness and timeout defaults revisited on 2026-12-08. This file documents
+how `memo` implements Apple Notes/Reminders access, as the reference pattern for a Mail
 CLI in this project. `memo` remains Notes/Reminders only. See README.md for Maily usage.
 
 ## Reference: memo implementation (verified 2026-12-02, v0.7.0)
@@ -98,6 +99,33 @@ Notes/Reminders:
   paging/limits.
 - himalaya remains an option for server-side (IMAP/SMTP) mail, but it is not a
   local Mail.app integration and does not replace this path.
+
+### Mailbox path completeness (verified 2026-12-08)
+
+`mailboxes` always emits the full path from the account root down to the
+folder, as URL-encoded components joined by `/` (`Work/Clients`; a single
+component containing `/` is encoded as `Work%2FClients`).
+
+- `bridge.py` walks the hierarchy with a recursive `walkBoxes(parentBox,
+  accountID, parentPath)` handler. It never treats the account root itself as
+  a recursion entry — that caused infinite recursion (root → root → ...) and
+  stack overflow on the "On My Mac" account. Every recursion step resolves
+  fresh mailbox objects by name (`mailbox (name of b) of parentBox`);
+  references from a flattened listing fail silently inside recursion.
+- `mailboxes of <account>` returns a flattened list mixing direct children and
+  nested mailboxes. `directChildren` keeps only resolvable direct children
+  (deduplicated by name) plus virtual top-level mailboxes that are not
+  reachable from any direct child (e.g. Starred, Spam, Sent Mail, Trash),
+  excluding anything inside a direct child's subtree. Virtual mailboxes are
+  emitted once at the top level.
+- The "On My Mac" pseudo-account (account ID `""`) works the same way: its
+  mailboxes are resolved against `application "Mail"` directly.
+- Every `-m`/`--destination` option accepts either a full encoded path or a
+  `mbox:<account>:<encoded-path>` ID; `resolveBox` unquotes each component and
+  walks from the account root (or `application "Mail"` for `""`) to the
+  target.
+
+Default operation timeout: 180 seconds (the full mailboxes walk takes ~60 s).
 
 ## References
 

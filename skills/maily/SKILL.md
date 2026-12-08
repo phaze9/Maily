@@ -105,7 +105,7 @@ Without a TTY it lists metadata and does not wait for input — fine for agents.
 ```python
 from maily import Mail, MailError
 
-mail = Mail(cache=False, timeout=60)
+mail = Mail(cache=False, timeout=180)
 accounts = mail.accounts()
 boxes = mail.mailboxes(accounts[0]['id'])
 rows = mail.messages(None, boxes[0]['id'], limit=10,
