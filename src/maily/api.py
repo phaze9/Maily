@@ -52,6 +52,8 @@ def resolve_mailbox(account, mailbox):
 
 
 def path_parts(path):
+    if not isinstance(path, str):
+        raise ValueError("A nonempty mailbox path is required")
     parts = [unquote(part) for part in path.split("/")]
     if not path or any(not part for part in parts):
         raise ValueError("A nonempty mailbox path is required")
@@ -316,7 +318,101 @@ return my jsonOutput({rowData, bodyText, tos, ccs})
         row, body, to, cc = self.transport.run(script)
         return dict(self._message(row, account, mailbox), body=body, to=to, cc=cc)
 
+    @staticmethod
+    def message_reference(row):
+        """Identity evidence, excluding Mail's ephemeral integer locator."""
+        keys = ("account", "mailbox", "message_id", "sender", "subject", "received")
+        if not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in keys):
+            raise ValueError("A message reference requires account, mailbox, message_id, sender, subject and received strings")
+        ref = {k: row[k] for k in keys}
+        path_parts(ref["mailbox"])
+        stamp = datetime.fromisoformat(ref["received"])
+        if stamp.tzinfo is not None or stamp.microsecond:
+            raise ValueError("Reference received must be a local timestamp with whole seconds")
+        return ref
+
+    def _reference_target(self, account, mailbox, reference):
+        ref = self.message_reference(reference)
+        if (account, mailbox) != (ref["account"], ref["mailbox"]):
+            raise ValueError("Reference location does not match target")
+        stamp = datetime.fromisoformat(ref["received"])
+        parts = [stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second]
+        # Empty RFC IDs deliberately use metadata candidates, never the old integer ID.
+        predicate = ('message id is ' + q(ref["message_id"])) if ref["message_id"] else ('subject is ' + q(ref["subject"]))
+        return self._box(account, mailbox) + f'''tell application "Mail"
+set candidates to (messages of b whose {predicate})
+set verified to {{}}
+considering case
+repeat with candidate in candidates
+set evidence to my messageRow(candidate)
+if item 2 of evidence is {q(ref["message_id"])} and item 3 of evidence is {q(ref["subject"])} and item 4 of evidence is {q(ref["sender"])} and item 5 of evidence is {q(parts)} then
+set end of verified to contents of candidate
+end if
+end repeat
+end considering
+if (count of verified) is 0 then error "MAILY_MISSING: reference no longer matches"
+if (count of verified) is not 1 then error "MAILY_AMBIGUOUS: reference matches multiple messages"
+set m to item 1 of verified
+end tell
+'''
+
+    def preview_trash_by_sender(self, account, mailbox, *, sender, destination, destination_account=None, strict=True):
+        """Read-only fixed snapshot. Destination is an explicitly selected Trash mailbox."""
+        if not isinstance(sender, str) or not sender.strip():
+            raise ValueError("A nonempty sender is required")
+        account, mailbox = resolve_mailbox(account, mailbox)
+        dest_account, dest_path = resolve_mailbox(
+            (None if is_mailbox_id(destination) else account) if destination_account is None else destination_account, destination)
+        if (account, mailbox) == (dest_account, dest_path):
+            raise ValueError("Source and Trash destination must differ")
+        fresh = Mail(cache=False, transport=self.transport)
+        rows = fresh.all_messages(account, mailbox, sender=sender, strict=strict)
+        refs = [self.message_reference(row) for row in rows]
+        # Repeated identity evidence is ambiguous; keep one operation so it cannot
+        # become actionable merely because another duplicate disappeared.
+        unique = {tuple(ref.values()): ref for ref in refs}
+        return {"version": 1, "sender": sender, "destination_account": dest_account,
+                "destination": dest_path, "messages": list(unique.values())}
+
+    def apply_trash_plan(self, plan):
+        """Resolve each frozen reference afresh; stop on the first unsafe outcome."""
+        if not isinstance(plan, dict) or plan.get("version") != 1 or not isinstance(plan.get("messages"), list):
+            raise ValueError("Invalid trash plan")
+        dest_account, dest_path = resolve_mailbox(plan.get("destination_account"), plan.get("destination"))
+        path_parts(dest_path)
+        refs = [self.message_reference(row) for row in plan["messages"]]
+        seen = set()
+        for ref in refs:
+            key = tuple(ref.values())
+            if key in seen:
+                raise ValueError("Duplicate reference in trash plan")
+            seen.add(key)
+            if (ref["account"], ref["mailbox"]) == (dest_account, dest_path):
+                raise ValueError("Source and Trash destination must differ")
+        outcomes = []
+        stopped = False
+        for ref in refs:
+            result = {"reference": ref}
+            if stopped:
+                result["status"] = "not_attempted"
+            else:
+                try:
+                    self.move(ref["account"], ref["mailbox"], ref, dest_path,
+                              destination_account=dest_account)
+                    result["status"] = "completed"
+                except MailError as exc:
+                    detail = str(exc)
+                    result.update(status=("missing" if "MAILY_MISSING:" in detail else
+                                          "ambiguous" if "MAILY_AMBIGUOUS:" in detail else "uncertain"),
+                                  error=detail)
+                    stopped = True
+            outcomes.append(result)
+        return {"outcomes": outcomes, "stopped": stopped}
+
     def _target(self, account, mailbox, message_id):
+        if isinstance(message_id, dict):
+            account, mailbox = resolve_mailbox(account, mailbox)
+            return self._reference_target(account, mailbox, message_id)
         if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
             raise ValueError("message_id must be a positive Mail integer ID")
         account, mailbox = resolve_mailbox(account, mailbox)

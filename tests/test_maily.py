@@ -44,6 +44,51 @@ def raw_row(i, sender):
 
 
 class Tests(unittest.TestCase):
+    def test_verified_references_and_frozen_trash_plan(self):
+        fake = Fake([True])
+        mail = Mail(cache=False, transport=fake)
+        ref = mail.message_reference(mail._message(ROW, 'a', 'INBOX'))
+        mail.move('a', 'INBOX', ref, 'Trash')
+        script = fake.scripts[-1]
+        self.assertNotIn('whose id is', script)
+        self.assertIn('message id is "<id@example.test>"', script)
+        self.assertIn('MAILY_AMBIGUOUS:', script)
+        self.assertLess(script.index('set verified'), script.index('move m'))
+        with self.assertRaises(ValueError):
+            mail.move('b', 'INBOX', ref, 'Trash')
+        empty = dict(ref, message_id='')
+        mail.move('a', 'INBOX', empty, 'Trash')
+        self.assertIn('whose subject is', fake.scripts[-1])
+        plan = {'version': 1, 'destination_account': 'a', 'destination': 'Trash',
+                'messages': [ref, dict(ref, subject='other')]}
+        for error, status in [('MAILY_MISSING: gone', 'missing'),
+                              ('MAILY_AMBIGUOUS: duplicate', 'ambiguous'),
+                              ('timeout', 'uncertain')]:
+            with patch.object(mail, 'move', side_effect=MailError(error)) as move:
+                result = mail.apply_trash_plan(plan)
+                self.assertEqual([r['status'] for r in result['outcomes']], [status, 'not_attempted'])
+                self.assertEqual(move.call_count, 1)
+        with patch.object(mail, 'move', return_value={}) as move:
+            result = mail.apply_trash_plan(plan)
+            self.assertFalse(result['stopped'])
+            self.assertEqual(move.call_count, 2)
+        with patch.object(mail, 'move') as move:
+            with self.assertRaises(ValueError):
+                mail.apply_trash_plan(dict(plan, messages=[ref, {}]))
+            move.assert_not_called()
+        fake.response = [ROW]
+        with tempfile.TemporaryDirectory() as tmp:
+            cached = Mail(cache_dir=tmp, transport=fake)
+            cached.cache.put(['unrelated'], [])
+            plan = cached.preview_trash_by_sender('a', 'INBOX', sender='a@example.test', destination='mbox:b:Trash')
+            self.assertEqual(plan['destination_account'], 'b')
+            self.assertEqual(plan['messages'], [ref])
+        with patch.object(Mail, 'apply_trash_plan', return_value={'outcomes': [], 'stopped': True}):
+            with CliRunner().isolated_filesystem():
+                Path('plan.json').write_text(json.dumps(plan))
+                result = CliRunner().invoke(cli, ['--json', 'apply-trash-plan', 'plan.json'])
+                self.assertEqual(result.exit_code, 1)
+
     def test_reported_sender_and_dash_regressions(self):
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'newsletter'))
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'aisecret'))
@@ -349,6 +394,9 @@ class Tests(unittest.TestCase):
         mail.mark_read('a', 'INBOX', 123, False)
         mail.flag('a', 'INBOX', 123)
         mail.move('a', 'INBOX', 123, 'Archive', destination_account='b')
+        ref = mail.message_reference(mail._message(ROW, 'a', 'INBOX'))
+        mail.move('a', 'INBOX', ref, 'Trash')
+        mail.move('a', 'INBOX', dict(ref, message_id=''), 'Trash')
         fake.response = [True]
         mail.send(to=['a@example.test'], cc=['b@example.test'], bcc=['c@example.test'], sender='me@example.test', subject='"\\\n', body='Hello\n世界')
         with tempfile.TemporaryDirectory() as tmp:

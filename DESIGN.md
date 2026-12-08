@@ -1,135 +1,146 @@
-# Maily — DESIGN.md
+# Maily design
 
-Status: initial Maily CLI and Python API implemented (2026-12-02); mailbox path
-completeness and timeout defaults revisited on 2026-12-08. This file documents
-how `memo` implements Apple Notes/Reminders access, as the reference pattern for a Mail
-CLI in this project. `memo` remains Notes/Reminders only. See README.md for Maily usage.
+Maily provides synchronous local Mail.app access through its AppleScript
+dictionary, without reading Mail's database or requiring IMAP/SMTP credentials.
+See [README.md](README.md) for installation and usage and [MEMORY.md](MEMORY.md)
+for changes, verification status, and follow-up work.
 
-## Reference: memo implementation (verified 2026-12-02, v0.7.0)
+## Components and transport
 
-Source: Homebrew formula `antoniorodr/memo` (0.7.0 installed),
-Cellar at `/opt/homebrew/Cellar/memo/0.7.0/` (~2.4 MB, deps: click, fzf, bat,
-html2text, chardet, mistune, python@3.13).
+- `src/maily/api.py`: public `Mail` API, mailbox addressing, search, message
+  targeting, read/status/move/send operations, and trash plans.
+- `src/maily/bridge.py`: AppleScript helpers and `osascript -` subprocess
+  transport; Foundation JSON serialization preserves arbitrary message text.
+  Scripts are passed on stdin without shell interpolation.
+- `src/maily/cache.py`: atomic JSON metadata cache.
+- `src/maily/cli.py`: Click interface and optional fzf/bat selection.
+- `bin/maily`: checkout shim; installed entry point is `maily.cli:cli`.
+- `tests/test_maily.py`: unit tests and macOS compilation of generated scripts.
 
-### Layout (0.7.0 — restructured from 0.6.0)
+Each operation generates one AppleScript invocation. The public API defaults
+to a 180-second AppleEvent timeout; the subprocess deadline adds five seconds
+for cleanup. Top-level AppleScript handlers remain outside the timeout block.
+Writes invalidate cached metadata even on errors and are never automatically
+retried: a transport failure can occur after a mutation has completed.
 
-- Entry: `bin/memo` — thin Python shim, imports `memo.memo.cli`, calls `cli()`.
-- `memo/memo.py` — click group with TWO subcommands instead of one command per
-  operation:
-  - `memo notes` — the full Notes surface (flags: `--folder/-f`, `--add/-a`,
-    `--edit/-e`, `--delete/-d`, `--move/-m`, `--flist/-fl`, `--search/-s`,
-    `--remove/-r`, `--export/-ex`, `--no-cache/-nc`, `--view/-v`).
-  - `memo rem` — Reminders (flags: `--complete/-c`, `--add/-a`, `--delete/-d`,
-    `--edit/-e`).
-- `memo/config.py` — constants: `FOLDER_SEPARATOR = "|||"`, cache dir
-  `~/.cache/memo`, `notes_cache.json`, default TTL 300 s.
-- `memo/services/notes_services/` — package replacing the old flat
-  `memo_helpers/` modules:
-  - `cache/notes_cache_services.py` — JSON cache of the note map
-    (`save_cache` / `load_cache(ttl)` / `clear_cache`); bypassed with `--no-cache`.
-  - `operations/notes_operations.py` — Notes CRUD: `get_note()`, `pick_note()`
-    (fzf fuzzy pick), `add_note()`, `edit_note()`, `delete_note()`,
-    `move_note()`, `delete_note_folder()`, `id_search_memo()`, `export_memo()`,
-    `fuzzy_notes()`.
-  - `operations/reminders_operations.py` — Reminders: `get_reminder()`,
-    `pick_reminder()`, `add_reminder()`, `complete_reminder()`,
-    `delete_reminder()`, `edit_reminder()` (title or due date).
-  - `processing/notes_processing.py` — validation (`selection_notes_validation`
-    — only one of edit/delete/move/remove/export/view/search at a time),
-    `applescript_escape()`, image extraction (`extract_images` — replaces inline
-    images with `[MEMO_IMG_N]` placeholders), `md_converter()`,
-    `notes_folders()`.
-- Markdown→HTML via mistune (`mistune.markdown`); HTML→Markdown via
-  html2text + chardet.
+The scope is text bodies and metadata. Attachments, rich HTML rendering,
+HTTP serving, and direct IMAP/SMTP access are outside this implementation.
+Mail's local cache, Automation permissions, account configuration, and network
+state determine availability. Acceptance by Mail does not confirm delivery or
+server synchronization.
 
-### Architecture
+## Mailbox identity and traversal
 
-The CLI never reads Notes.app's database. Every operation is a string-built
-AppleScript run via `subprocess.run(["osascript", "-e", script], capture_output=True, text=True)`.
+Mail.app exposes no mailbox ID, so Maily derives
+`mbox:<account>:<encoded-path>` from the account and full mailbox path.
+These identifiers are deterministic while both components remain unchanged.
+Each path component is URL encoded independently, preserving literal slashes
+inside mailbox names. `resolveBox` decodes components and walks from the
+account root; an empty account identifies On My Mac.
 
-Key behaviors (0.7.0):
+`bridge.py` enumerates nested mailboxes using `walkBoxes` and `directChildren`.
+Mail can return a flattened collection containing both direct and nested
+mailboxes. `directChildren` retains resolvable direct children, deduplicates
+names, and includes virtual top-level mailboxes not reachable through those
+children (such as Starred, Spam, Sent Mail, and Trash).
+`collectSubtreeNames` excludes entries already reachable within a subtree.
 
-- Notes are enumerated by `get_note()` — iterates `folders`, dedupes by note
-  id, returns `{index: (id, title)}` + title list (folder-localized "Recently
-  Deleted" names still skipped).
-- `get_reminder()` iterates Reminders, skips completed, returns
-  `{index: (id, title, due_datetime)}`; list output highlights items due
-  within 1–3 days (red/yellow).
-- Interactive picking: temp-dir markdown conversion + `fzf --style=full` with
-  a `bat` preview (`pick_note` / `fuzzy_notes`).
-- Export: HTML export of all notes or a single folder (`--export`, prompts for
-  Desktop/notes path or a custom path).
-- Editing preserves images by inserting `[MEMO_IMG_N]` placeholders into the
-  text shown in `$EDITOR`; placeholders kept in the edited text preserve the
-  corresponding image (appended to the end of the note — AppleScript
-  limitation); removing a placeholder deletes the image.
-- `memo rem` also supports `--edit` (title or due date) — new since 0.6.0.
-- `memo notes --remove` deletes a folder (warns that contained notes will be
-  deleted too).
-- Validation errors are raised as click usage errors.
+Each recursion step resolves fresh `mailbox ... of parentBox` objects by name;
+references from the flattened listing can fail inside recursion. The account
+root must never become a recursive entry: doing so previously caused infinite
+recursion on On My Mac. Bracketed pseudo-folders are filtered from the public
+listing by default, after enumeration.
 
-### Permissions and runtime
+## Search and caching
 
-- First use triggers the Automation grant (System Settings → Privacy &
-  Security → Automation) for the launching terminal/app; without it, osascript
-  fails.
-- fzf/bat needed for interactive search; the tool degrades to plain listing
-  when run without a TTY.
-- memo: macOS only; Python 3.13+. Maily supports Python 3.12+.
+Mail performs a loose `whose` pre-filter. Strict subject/sender matching then
+runs in Python over 100-row candidate pages; over-fetching preserves the
+requested limit and offset after precise matching. Subject matching normalizes
+typographic dashes and applies phrase boundaries. Sender matching distinguishes
+address/domain queries from name-word, address, and domain-label prefixes.
+Loose mode uses Mail's substring matching directly. User-facing filter examples
+and date boundaries are documented in the [README](README.md#cli).
 
-## Maily implementation
+Only source candidate pages are cached for strict searches. Stable page
+boundaries allow reuse across requested limits, offsets, and `Mail` instances.
+Derived result pages are not cached, so reuse does not restart source expiry.
+Metadata has a default 300-second TTL; bodies and recipient lists are uncached.
+Cache files use mode 0600 and new directories 0700. Malformed envelopes are
+misses; unavailable cache storage falls back to fetching from Mail.
 
-Same pattern for Apple Mail, using the Mail AppleScript dictionary instead of
-Notes/Reminders:
+Pagination follows Mail's native order. Concurrent arrivals or moves can shift
+pages; all-page reads are not transactional snapshots. A failed page raises
+rather than returning a partial successful listing. A bounded result can still
+require Mail to scan a large mailbox.
 
-- CLI: Python + click (mirror memo), entry `bin/maily` and installed `maily`.
-- Public Python API: `maily.Mail`; machine-readable CLI output via `--json`.
-- AppleScript Foundation JSON serialization preserves arbitrary message text.
-- Account-scoped encoded mailbox paths and integer message IDs avoid fuzzy
-  targeting. Because Mail.app exposes no mailbox id (verified: `id of mailbox`
-  errors), Maily mints stable `mbox:<account>:<encoded-path>` IDs from the
-  account ID and encoded path; commands accept either the ID or a path.
-- AppleScript per operation: list mailboxes, list messages in a mailbox,
-  search (by subject/sender/date), read body, move/flag/mark-read, send.
-- Private atomic JSON metadata cache (300-second TTL), bypass with `--no-cache`;
-  writes invalidate metadata. Bodies are not cached.
-- fzf/bat metadata preview and selection; non-TTY calls return a plain list.
-- Honest limitations (same as memo): Automation permission, no attachments
-  handling initially, body parsing is text-first, large mailboxes need
-  paging/limits.
-- himalaya remains an option for server-side (IMAP/SMTP) mail, but it is not a
-  local Mail.app integration and does not replace this path.
+## Message identity and verified targeting
 
-### Mailbox path completeness (verified 2026-12-08)
+Mail integer IDs are compatibility locators, scoped to account/mailbox.
+Reusing a list across deletions proved fragile while fresh individual targeting
+worked; this does not establish whether the cause was changed integer IDs,
+shifting positions, or stale references. Invalidating the metadata cache cannot
+refresh locators already held by a caller.
 
-`mailboxes` always emits the full path from the account root down to the
-folder, as URL-encoded components joined by `/` (`Work/Clients`; a single
-component containing `/` is encoded as `Work%2FClients`).
+`Mail.message_reference(row)` extracts account, encoded mailbox path, RFC
+`message_id`, sender, subject, and received timestamp. Read and write methods
+accept this dictionary instead of an integer. Interactive `pick` uses the
+selected message dictionary when reading. Integer-only calls remain available
+without identity verification.
 
-- `bridge.py` walks the hierarchy with a recursive `walkBoxes(parentBox,
-  accountID, parentPath)` handler. It never treats the account root itself as
-  a recursion entry — that caused infinite recursion (root → root → ...) and
-  stack overflow on the "On My Mac" account. Every recursion step resolves
-  fresh mailbox objects by name (`mailbox (name of b) of parentBox`);
-  references from a flattened listing fail silently inside recursion.
-- `mailboxes of <account>` returns a flattened list mixing direct children and
-  nested mailboxes. `directChildren` keeps only resolvable direct children
-  (deduplicated by name) plus virtual top-level mailboxes that are not
-  reachable from any direct child (e.g. Starred, Spam, Sent Mail, Trash),
-  excluding anything inside a direct child's subtree. Virtual mailboxes are
-  emitted once at the top level.
-- The "On My Mac" pseudo-account (account ID `""`) works the same way: its
-  mailboxes are resolved against `application "Mail"` directly.
-- Every `-m`/`--destination` option accepts either a full encoded path or a
-  `mbox:<account>:<encoded-path>` ID; `resolveBox` unquotes each component and
-  walks from the account root (or `application "Mail"` for `""`) to the
-  target.
+`_reference_target` queries Mail directly, bypassing metadata caching. It
+selects candidates by RFC Message-ID, or by subject when that ID is empty,
+then compares RFC ID, sender, subject, and received timestamp with case
+considered. Exactly one candidate must match. Missing and ambiguous matches
+raise `MAILY_MISSING:` and `MAILY_AMBIGUOUS:` before the action. Resolution and
+action share one AppleScript invocation; the old integer locator is ignored.
+Received timestamps use local time with whole seconds. References remain scoped
+to their original mailbox and must be refreshed after a move.
 
-Default operation timeout: 180 seconds (the full mailboxes walk takes ~60 s).
+These references are identity evidence rather than globally unique permanent
+IDs. RFC IDs may be absent or duplicated, and indistinguishable metadata remains
+ambiguous. Mail provides no transaction preventing an external change between
+verification and mutation.
 
-## References
+## Fixed trash plans
 
-- `~/Projects/Agent/HERMES-SETUP.md` §"Calendar / Mail tooling" — memo
-  internals + Mail integration options.
-- `~/Projects/Agent/MEMORY.md` — pointer to the above.
-- Upstream docs: https://antoniorodr.github.io/memo
+`preview_trash_by_sender` performs an uncached all-page sender search and
+returns a version-1 plan with a sender description, explicit destination
+account/path, and frozen message references. Identical reference evidence is
+collapsed to one entry. Preview never mutates Mail and retains the pagination
+limitations described above.
+
+`apply_trash_plan` validates the plan shape, reference fields, duplicate
+references, and distinct source/destination before writing. For each frozen
+reference it resolves fresh evidence and moves the match in one invocation.
+It never reruns the sender query, keeping later arrivals outside the planned
+references. The destination must be explicitly selected: Maily does not infer
+or validate its special Trash role. The operation moves rather than permanently
+deletes messages. Plan files contain sensitive metadata and are caller-managed.
+
+Each result includes its reference and one status:
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | Mail accepted the move |
+| `missing` | No candidate matched the reference |
+| `ambiguous` | Multiple candidates matched the reference |
+| `uncertain` | Another Mail error occurred; the move may have completed |
+| `not_attempted` | An earlier failure stopped execution |
+
+The first failure stops further writes. The CLI returns structured outcomes
+and exits 1 for a stopped plan. There are no automatic retries or rollback;
+reconciliation requires fresh source/destination inspection before another plan.
+
+## Reference approach
+
+The original reference was memo 0.7.0's Notes/Reminders integration: Python +
+Click, per-operation AppleScript, metadata caching, and fzf/bat selection.
+Maily adapts that approach to Mail's dictionary and identity constraints.
+Memo remains a Notes/Reminders tool; himalaya is a separate option for
+server-side IMAP/SMTP access.
+
+Memo's implementation was inspected on 2026-12-02. Its modules separate CLI,
+operations, processing, and cache services; note editing uses Markdown/HTML
+conversion and image placeholders. Those Notes-specific features are not part
+of Maily's architecture. Upstream reference:
+[memo documentation](https://antoniorodr.github.io/memo).

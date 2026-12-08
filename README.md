@@ -55,6 +55,8 @@ Writes are never retried automatically.
 | `send` | Send a plain-text message immediately |
 | `pick` | Select a message with fzf and read it |
 | `clear-cache` | Remove cached metadata |
+| `trash-by-sender` | Preview a fixed JSON trash plan without writing |
+| `apply-trash-plan` | Execute a reviewed plan with verified targeting |
 
 Use `maily COMMAND --help` for each command's options.
 
@@ -88,9 +90,8 @@ Mailbox IDs look like `mbox:ACCOUNT_ID:PATH` (e.g. `mbox:ACCOUNT_ID:Sent%20Messa
 and are returned by `mailboxes` for every mailbox. Any command that takes `-m`
 accepts either a path (with `-a` required) or an ID (account embedded; `-a`
 optional and validated on mismatch). `move --destination` accepts either form
-too. Mail.app does not expose mailbox IDs, so Maily mints its own deterministic
-ID from the account ID and encoded path; it is stable for the lifetime of the
-mailbox and is what you should paste into scripts.
+too. Prefer these IDs in scripts; they remain valid while the account and
+mailbox path are unchanged. See the [mailbox design](DESIGN.md#mailbox-identity-and-traversal).
 Message IDs are Mail's positive integer `id`, scoped to account and mailbox;
 `message_id` in results is the separate RFC Message-ID. Refresh after moving a
 message because its Mail ID may change. `received` uses local time without a
@@ -144,7 +145,7 @@ try:
     rows = mail.messages(account_id, mailbox, limit=10,
                          subject='invoice', after='2026-12-01')
     if rows:
-        message = mail.read(account_id, mailbox, rows[0]['id'])
+        message = mail.read(account_id, mailbox, rows[0])
         print(message['body'])
 except MailError as exc:
     print(f'Mail access failed: {exc}')
@@ -193,24 +194,19 @@ email-address strings.
 - Metadata is cached in `~/.cache/maily` for 300 seconds. Files are created
   with mode 0600, directories with 0700. Subjects, sender addresses, and IDs
   are sensitive metadata. Bodies and recipient lists from `read` are not cached.
-- Strict searches reuse cached 100-row candidate pages across page sizes and
-  offsets. Reuse does not extend the original expiry. Unavailable cache storage
-  falls back to fetching metadata from Mail.
 - Writes invalidate the metadata cache even on errors. External changes may
   remain stale until expiry; use `--no-cache` / `Mail(cache=False)` to refresh.
 - Lists default to 50 messages, with a maximum page size of 1000. Use
   `messages --all` for a complete audit; `--limit` then sets the page size.
   All-page reads can take multiple operation timeouts. Ordering is
   Mail's native order, not a guaranteed chronological sort. Pages may shift as
-  incoming mail changes. Search runs in Mail using `whose` filters; Mail may
-  still scan a large mailbox before returning the bounded page.
+  incoming mail changes. Searches in large mailboxes can be slow.
 - Mailbox enumeration includes nested mailboxes. Smart/unified mailbox
   behavior depends on what Mail exposes to AppleScript; select concrete
   account mailboxes for predictable results.
 - Text bodies only; attachment upload/download and rich HTML rendering are
-  outside this initial implementation. Content availability depends on Mail's
-  local cache and network access. This is a local synchronous Python/CLI API,
-  with no HTTP listener.
+  unsupported. Content availability depends on Mail's local cache and network
+  access. See [DESIGN.md](DESIGN.md) for architecture and implementation details.
 
 ## Verification
 
@@ -223,13 +219,56 @@ CLI JSON/error output, and escaping. On macOS they compile every generated
 AppleScript operation without executing writes. Live write operations require
 an explicitly selected test message/recipient; automated tests send no email.
 
-Initial verification on 2026-12-02 passed all seven tests and live read-only
-checks for accounts, recursive mailbox enumeration, a bounded message listing,
-subject/date search, and text-body reading. Send, move, flag, and read-status
-changes were checked by compiling their generated scripts; they have not been
-verified by executing live writes.
+See [MEMORY.md](MEMORY.md#status) for verification status and known follow-up work.
 
 ## Agent skill
 
 The Hermes Agent skill for Maily lives at [skills/maily/SKILL.md](skills/maily/SKILL.md) — copy or
 link it into a Hermes skills directory to give an agent the `maily` playbook.
+
+## Verified message targeting and sender cleanup
+
+Prefer a message reference for delayed actions or loops. Python `read`,
+`mark_read`, `flag`, and `move` accept a listing message dictionary in place
+of the integer ID. CLI equivalents accept `--reference-file message.json`
+in place of the positional integer, with the usual account/mailbox options.
+`Mail.message_reference(row)` extracts the six required identity fields:
+account, mailbox, RFC `message_id`, sender, subject and received timestamp.
+The integer ID is ignored when a reference is supplied. Integer-only calls
+remain supported for compatibility and do not provide identity verification.
+
+References must be refreshed after moves. Missing or ambiguous matches stop the
+action. See [DESIGN.md](DESIGN.md#message-identity-and-verified-targeting) for
+resolution rules and concurrency limitations.
+
+For example, save one message object from a JSON listing as `message.json`, then:
+
+```sh
+maily --json read -a ACCOUNT_ID -m INBOX --reference-file message.json
+maily --json move -a ACCOUNT_ID -m INBOX --reference-file message.json --destination Archive
+```
+
+To trash by sender, first select the account's actual Trash mailbox using
+`mailboxes --include-system`, then create and review a fixed plan:
+
+```sh
+maily --json trash-by-sender -a ACCOUNT_ID -m INBOX \
+  --sender newsletter@example.com --destination Trash > plan.json
+# Inspect plan.json before applying it; it contains sensitive message metadata.
+maily --json apply-trash-plan plan.json
+```
+
+Preview is read-only, always emits JSON and bypasses the cache. `--loose` is
+available for substring sender matching. Destination must be explicitly selected;
+this command moves messages to that mailbox and never permanently deletes them.
+The plan targets only the previewed references. Protect plan files as sensitive
+mail metadata. See [trash-plan design](DESIGN.md#fixed-trash-plans) for validation
+and execution details.
+
+Python equivalents are `mail.preview_trash_by_sender(account, mailbox,
+sender=..., destination=...)` and `mail.apply_trash_plan(plan)`.
+Results report `completed`, `missing`, `ambiguous`, `uncertain` or `not_attempted`.
+The first failure stops the plan; CLI exits 1 while retaining per-message results.
+`completed` means Mail accepted the move, not confirmed server synchronization.
+No writes are retried. After an uncertain result, inspect source and destination
+with fresh listings before creating a new plan; do not blindly reapply the old one.

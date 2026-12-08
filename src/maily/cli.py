@@ -115,50 +115,109 @@ def messages(ctx, fetch_all, **kwargs):
 
 @cli.command()
 @location
-@click.argument("message_id", type=click.IntRange(1))
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
 @click.pass_context
 @guarded
 def read(ctx, **kwargs):
     """Read a message's text body and recipients."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
     require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].read(**kwargs))
 
 
 @cli.command("mark-read")
 @location
-@click.argument("message_id", type=click.IntRange(1))
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
 @click.option("--read/--unread", default=True)
 @click.pass_context
 @guarded
 def mark_read(ctx, **kwargs):
     """Set a message's read status."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
     require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].mark_read(**kwargs))
 
 
 @cli.command()
 @location
-@click.argument("message_id", type=click.IntRange(1))
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
 @click.option("--flagged/--unflagged", default=True)
 @click.pass_context
 @guarded
 def flag(ctx, **kwargs):
     """Set a message's flagged status."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
     require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].flag(**kwargs))
 
 
 @cli.command()
 @location
-@click.argument("message_id", type=click.IntRange(1))
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
 @click.option("--destination", required=True, help="Encoded path or mailbox ID from mailboxes output.")
 @click.option("--destination-account", default=None)
 @click.pass_context
 @guarded
 def move(ctx, **kwargs):
     """Move a message. Refresh the destination to get its current ID."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
     require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].move(**kwargs))
+
+
+@cli.command("trash-by-sender")
+@location
+@click.option("--sender", required=True)
+@click.option("--destination", required=True, help="Explicit Trash mailbox path or ID.")
+@click.option("--destination-account", default=None)
+@click.option("--strict/--loose", default=True)
+@click.pass_context
+@guarded
+def trash_by_sender(ctx, **kwargs):
+    """Preview a fixed trash plan as JSON; this command never writes to Mail."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    # Always JSON so redirected output is a reusable plan.
+    click.echo(json.dumps(ctx.obj["mail"].preview_trash_by_sender(**kwargs), ensure_ascii=False))
+
+
+@cli.command("apply-trash-plan")
+@click.argument("plan_file", type=click.File("r", encoding="utf-8"))
+@click.pass_context
+@guarded
+def apply_trash_plan(ctx, plan_file):
+    """Execute only the references in a reviewed JSON trash plan."""
+    result = ctx.obj["mail"].apply_trash_plan(json.load(plan_file))
+    output(ctx, result)
+    if result["stopped"]:
+        ctx.exit(1)
 
 
 @cli.command()
@@ -218,7 +277,7 @@ def pick(ctx, **kwargs):
         if result.returncode:
             raise ValueError("fzf failed")
         row = rows[int(result.stdout.split("\t", 1)[0])]
-        output(ctx, ctx.obj["mail"].read(kwargs["account"], kwargs["mailbox"], row["id"]))
+        output(ctx, ctx.obj["mail"].read(kwargs["account"], kwargs["mailbox"], row))
 
 
 if __name__ == "__main__":
