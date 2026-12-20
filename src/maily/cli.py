@@ -22,7 +22,7 @@ def guarded(fn):
         except (MailError, ValueError, OSError) as exc:
             ctx = click.get_current_context()
             if ctx.obj and ctx.obj.get("json"):
-                click.echo(json.dumps({"error": str(exc)}))
+                click.echo(json.dumps({"error": str(exc)}, separators=(",", ":")))
                 ctx.exit(1)
             raise click.ClickException(str(exc)) from exc
     return wrapped
@@ -30,7 +30,7 @@ def guarded(fn):
 
 def output(ctx, value):
     if ctx.obj["json"]:
-        click.echo(json.dumps(value, ensure_ascii=False))
+        click.echo(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
     elif isinstance(value, list):
         for row in value:
             click.echo("  ".join(f"{k}={str(v).replace(chr(10), ' ')}" for k, v in row.items()))
@@ -38,6 +38,24 @@ def output(ctx, value):
         click.echo(f"Subject: {value['subject']}\nFrom: {value['sender']}\nTo: {', '.join(value['to'])}\n\n{value['body']}")
     else:
         click.echo(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def project_rows(rows, fields, allowed):
+    """Project each row to the requested fields (comma-separated, or None for all)."""
+    if not fields:
+        return rows
+    wanted = [f.strip() for f in fields.split(",") if f.strip()]
+    unknown = [f for f in wanted if f not in allowed]
+    if unknown:
+        raise ValueError(f"Unknown field(s): {', '.join(unknown)}. Allowed: {', '.join(sorted(allowed))}")
+    if not wanted:
+        raise ValueError("--fields must name at least one field")
+    return [{k: row[k] for k in wanted if k in row} for row in rows]
+
+
+def fields_option():
+    return click.option("--fields", default=None,
+                        help="Comma-separated output fields to keep (e.g. id,subject,sender). Default: all fields.")
 
 
 @click.group()
@@ -62,11 +80,13 @@ def accounts(ctx):
 @cli.command()
 @click.option("--account", default=None, help="Account ID; empty string selects On My Mac.")
 @click.option("--include-system", is_flag=True, help="Include bracketed pseudo-folder mailboxes ([Gmail], [Imap], ...) hidden by default.")
+@fields_option()
 @click.pass_context
 @guarded
-def mailboxes(ctx, account, include_system):
+def mailboxes(ctx, account, include_system, fields):
     """Recursively list mailboxes, IDs, and unread counts."""
-    output(ctx, ctx.obj["mail"].mailboxes(account, include_system=include_system))
+    rows = ctx.obj["mail"].mailboxes(account, include_system=include_system)
+    output(ctx, project_rows(rows, fields, {"id", "account", "path", "unread"}))
 
 
 def location(fn):
@@ -100,17 +120,19 @@ def listing(fn):
 
 @cli.command()
 @listing
+@fields_option()
 @click.option("--all", "fetch_all", is_flag=True, help="Fetch every page; --limit sets the page size.")
 @click.pass_context
 @guarded
-def messages(ctx, fetch_all, **kwargs):
+def messages(ctx, fetch_all, fields, **kwargs):
     """List or search one mailbox, with bounded output in Mail's native order."""
     require_account(kwargs.get("account"), kwargs["mailbox"])
     if fetch_all:
         kwargs["page_size"] = kwargs.pop("limit")
-        output(ctx, ctx.obj["mail"].all_messages(**kwargs))
+        rows = ctx.obj["mail"].all_messages(**kwargs)
     else:
-        output(ctx, ctx.obj["mail"].messages(**kwargs))
+        rows = ctx.obj["mail"].messages(**kwargs)
+    output(ctx, project_rows(rows, fields, {"id", "message_id", "subject", "sender", "received", "read", "flagged", "account", "mailbox"}))
 
 
 @cli.command()
@@ -203,7 +225,7 @@ def preview_move(ctx, **kwargs):
     """Preview all matching messages as a fixed JSON move plan; never writes."""
     require_account(kwargs.get("account"), kwargs["mailbox"])
     kwargs["page_size"] = kwargs.pop("limit")
-    click.echo(json.dumps(ctx.obj["mail"].preview_move(**kwargs), ensure_ascii=False))
+    click.echo(json.dumps(ctx.obj["mail"].preview_move(**kwargs), ensure_ascii=False, separators=(",", ":")))
 
 
 @cli.command("apply-move-plan")
@@ -231,7 +253,7 @@ def trash_by_sender(ctx, **kwargs):
     """Preview a fixed trash plan as JSON; this command never writes to Mail."""
     require_account(kwargs.get("account"), kwargs["mailbox"])
     # Always JSON so redirected output is a reusable plan.
-    click.echo(json.dumps(ctx.obj["mail"].preview_trash_by_sender(**kwargs), ensure_ascii=False))
+    click.echo(json.dumps(ctx.obj["mail"].preview_trash_by_sender(**kwargs), ensure_ascii=False, separators=(",", ":")))
 
 
 @cli.command("apply-trash-plan")

@@ -63,6 +63,10 @@ the himalaya skill instead.
 - Bodies are fetched only by `read` (or after interactive selection) — never dump
   bodies into logs unless the user asked.
 - Metadata is cached 5 min in `~/.cache/maily` (0600 files); use `--no-cache` to refresh.
+- Listings accept `--fields id,subject,sender,...` to keep only selected fields;
+  use it to keep agent context small (`mailboxes` allows id,account,path,unread;
+  `messages` allows id,message_id,subject,sender,received,read,flagged,account,mailbox).
+  Drop `message_id` only when the row will not feed `--reference-file`.
 - Writes invalidate the cache but may fail AFTER a write took effect — inspect Mail
   before retrying sends or moves. Maily never auto-retries writes.
 - Text bodies only; attachments/rich HTML are not supported.
@@ -72,8 +76,8 @@ the himalaya skill instead.
 ```bash
 maily --json accounts
 maily --json mailboxes
-maily --json mailboxes --account ACCOUNT_ID
-maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20
+maily --json mailboxes --fields id,unread
+maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20 --fields id,subject,sender,received,read
 maily --json messages -a ACCOUNT_ID -m INBOX --limit 20
 maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender galaxus --loose --all
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \

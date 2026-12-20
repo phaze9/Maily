@@ -368,6 +368,29 @@ class Tests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0)
             mb.assert_called_with(None, include_system=True)
 
+    def test_cli_messages_fields_projection(self):
+        runner = CliRunner()
+        row = {'id': 1, 'message_id': '<id@example.test>', 'subject': 's', 'sender': 'x',
+               'received': '2026-12-02T09:30:00', 'read': False, 'flagged': False,
+               'account': 'a', 'mailbox': 'INBOX'}
+        with patch.object(Mail, 'messages', return_value=[row]):
+            result = runner.invoke(cli, ['--json', 'messages', '-m', 'mbox:a:INBOX',
+                                         '--fields', 'id,subject,sender'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(json.loads(result.output), [{'id': 1, 'subject': 's', 'sender': 'x'}])
+            result = runner.invoke(cli, ['--json', 'messages', '-m', 'mbox:a:INBOX',
+                                         '--fields', 'bogus'])
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn('Unknown field', json.loads(result.output)['error'])
+
+    def test_cli_mailboxes_fields_projection(self):
+        runner = CliRunner()
+        with patch.object(Mail, 'mailboxes', return_value=[
+                {'id': 'mbox:a:INBOX', 'account': 'a', 'path': 'INBOX', 'unread': 3}]):
+            result = runner.invoke(cli, ['--json', 'mailboxes', '--fields', 'id,unread'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(json.loads(result.output), [{'id': 'mbox:a:INBOX', 'unread': 3}])
+
     def test_messages_accept_mailbox_id(self):
         fake = Fake([ROW])
         mail = Mail(cache=False, transport=fake)

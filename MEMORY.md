@@ -34,6 +34,7 @@ Interactive fzf behavior and live write behavior remain unverified.
 | 2026-12-08 | Verified references and fixed preview/apply trash plans added; interactive picking now uses reference targeting. Twenty-six tests passed, covering generated scripts, failure stopping, preflight rejection, uncached preview, cross-account destinations, and CLI stopped-plan exit status. No live mutations. |
 | 2026-12-08 | General bulk move preview/apply added for any destination, bounded invocations, verified references, stop-on-failure outcomes, and conservative timeout reporting. Twenty-eight tests passed, including AppleScript compilation; no live mutations. Hermes skill updated and synced. |
 | 2026-12-08 | Documentation consolidated: usage in README, architecture in DESIGN, changes/status/follow-up here. |
+| 2026-12-20 | Context-size optimization: compact JSON separators everywhere; `--fields` projection for `messages` and `mailboxes` (default: all fields). Thirty tests passed; live checks reduced mailboxes listing ~45KB → ~22KB and 20-message listing ~7KB → ~4KB. Skill synced. |
 
 Bulk move workflow: `preview-move` / `Mail.preview_move` freezes a fresh all-page
 selection for any explicit destination (including Trash, another account or

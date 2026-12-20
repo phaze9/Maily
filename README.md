@@ -58,11 +58,17 @@ Writes are never retried automatically.
 | `trash-by-sender` | Preview a fixed JSON trash plan without writing |
 | `apply-trash-plan` | Execute a reviewed plan with verified targeting |
 
-Use `maily COMMAND --help` for each command's options.
+Use `maily COMMAND --help` for each command's options. Listings accept
+`--fields` to keep only selected fields (e.g. `--fields id,subject,sender`),
+which keeps agent context small; `mailboxes` accepts `id,account,path,unread`
+and `messages` accepts `id,message_id,subject,sender,received,read,flagged,account,mailbox`.
+Note: drop `message_id` from a `messages` listing if you will not pass the row
+to `--reference-file` (verified targeting needs it).
 
 ```sh
 maily --json accounts
 maily --json mailboxes
+maily --json mailboxes --fields id,unread
 maily --json mailboxes --account ACCOUNT_ID
 # Mailboxes can also be addressed by their stable ID, with no account flag:
 maily --json messages -m mbox:ACCOUNT_ID:INBOX --limit 20 --offset 0
