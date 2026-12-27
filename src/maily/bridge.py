@@ -31,6 +31,12 @@ on jsonOutput(theValue)
     if jsonData is missing value then error "Could not encode Mail response"
     return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as text
 end jsonOutput
+on nsEquals(a, b)
+    -- Case-sensitive string comparison; AppleScript's `is` is case-insensitive.
+    tell current application
+        return ((current application's NSString's alloc()'s initWithString:(a as text))'s isEqualToString:(b as text)) as boolean
+    end tell
+end nsEquals
 on resolveBox(accountID, boxPath)
     tell application "Mail"
         if accountID is "" then
@@ -39,7 +45,20 @@ on resolveBox(accountID, boxPath)
             set parentBox to account id accountID
         end if
         repeat with component in boxPath
-            set parentBox to mailbox (contents of component) of parentBox
+            try
+                set parentBox to mailbox (contents of component) of parentBox
+            on error
+                -- Virtual mailboxes (e.g. Gmail's Spam) appear in `mailboxes of`
+                -- but cannot be referenced by name; fall back to iteration and
+                -- require a unique case-sensitive match (e.g. "Spam" vs GMX's "spam").
+                set candidates to {}
+                repeat with b in (mailboxes of parentBox)
+                    if my nsEquals(name of b, contents of component) then set end of candidates to b
+                end repeat
+                if (count of candidates) is 0 then error "Can't get mailbox " & (contents of component)
+                if (count of candidates) is not 1 then error "Ambiguous mailbox name: " & (contents of component)
+                set parentBox to item 1 of candidates
+            end try
         end repeat
         return parentBox
     end tell

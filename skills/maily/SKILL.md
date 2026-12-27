@@ -43,6 +43,15 @@ the himalaya skill instead.
 - Account IDs are Mail's IDs (from `accounts`), not display names. Use
   `--account ''` for On My Mac. Mailbox paths are encoded segments:
   `Work/Clients` = nested mailboxes; `Work%2FClients` = one mailbox named `Work/Clients`.
+- Account IDs can rotate between Mail sessions (observed 2026-12-26: all three
+  IDs invalidated mid-session). Re-run `maily accounts` before any write; never
+  reuse IDs from old notes or logs.
+- Virtual mailboxes (e.g. Gmail's `Spam`) cannot be referenced by name from
+  other tools (-1728). Maily's resolveBox falls back to iteration with a
+  unique case-sensitive name match (patched 2026-12-26, src/maily/bridge.py),
+  so `messages`/`move`/`preview-move` work against them. When several mailboxes
+  differ only by case (Gmail `Spam` vs GMX `spam`), the fallback requires an
+  exact unique match and errors on ambiguity.
 - Mailbox IDs (`mbox:ACCOUNT_ID:PATH`, e.g. `mbox:ACCOUNT_ID:Sent%20Messages`) are
   returned by `mailboxes` and accepted by every `-m`/`--destination` option instead
   of a path — the account is embedded, `-a` is then optional and validated. Mail.app
