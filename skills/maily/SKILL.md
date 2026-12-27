@@ -69,6 +69,11 @@ the himalaya skill instead.
   not a total cap. Use `--no-cache` to verify moves or externally changed mail.
 - For busy Mail use `--timeout 180` before the command. This also controls the
   AppleEvent timeout. Use Maily for these operations; direct osascript is unnecessary.
+  The agent harness guard additionally BLOCKS osascript AppleScript that touches
+  message data even read-only (`count messages of mailbox ...` is flagged dangerous
+  in single-query mode; only trivial `get name of every account/mailbox` passes).
+  Never burn attempts on osascript for message-level reads or deletes — maily is
+  the only guard-safe path.
 - Bodies are fetched only by `read` (or after interactive selection) — never dump
   bodies into logs unless the user asked.
 - Metadata is cached 5 min in `~/.cache/maily` (0600 files); use `--no-cache` to refresh.
