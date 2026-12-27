@@ -6,8 +6,8 @@ fzf/bat selection follow memo's approach. Maily never reads Mail's databases
 and needs no IMAP/SMTP credentials.
 
 Implemented features include account and nested mailbox discovery, bounded
-message listing and search, text-body reading, moving messages, setting read
-and flagged status, and sending plain-text mail. Both the CLI and Python API
+message listing and search, text-body reading, moving and deleting messages,
+setting read and flagged status, and sending plain-text mail. Both the CLI and Python API
 use the same Mail.app integration. See [DESIGN.md](DESIGN.md) for the architecture
 and memo reference.
 
@@ -52,6 +52,7 @@ Writes are never retried automatically.
 | `mark-read` | Set read or unread status |
 | `flag` | Set or clear flagged status |
 | `move` | Move to a mailbox in the same or another account |
+| `delete` | Delete one message like Mail's Delete key; success does not guarantee removal — verify |
 | `send` | Send a plain-text message immediately |
 | `pick` | Select a message with fzf and read it |
 | `clear-cache` | Remove cached metadata |
@@ -82,6 +83,7 @@ maily --json mark-read -a ACCOUNT_ID -m INBOX 123 --unread
 maily --json flag -a ACCOUNT_ID -m INBOX 123 --unflagged
 maily --json move -a ACCOUNT_ID -m INBOX 123 --destination Archive
 # Add --destination-account OTHER_ACCOUNT_ID for a move to another account.
+maily --json delete -a ACCOUNT_ID -m INBOX 123
 maily pick -a ACCOUNT_ID -m INBOX --limit 100
 maily clear-cache
 ```
@@ -128,6 +130,16 @@ succeeded. An error/timeout can occur after a write took effect. Inspect Mail
 before retrying sends or moves; Maily never automatically retries writes.
 Mail's account settings, signatures, and automatic CC/BCC rules still apply.
 
+Delete runs Mail's own delete command on one message and cannot be undone by
+Maily. Outside Trash, Mail normally moves the message to the account's Trash
+mailbox (or removes it immediately, per the account's mailbox-behavior
+settings). A message already in Trash should be removed permanently, but on
+IMAP accounts a scripted delete has been observed to report success without
+removing it (verified 2026-12-27): the result only means Mail accepted the
+command, so always verify the message is gone before treating a delete as
+complete. Like send, an error or timeout can occur after the delete took
+effect; inspect Mail before retrying.
+
 `pick` uses fzf with a bat (or cat) metadata preview, then reads the selected
 message. Without a TTY it lists metadata and does not wait for input. Bodies
 are fetched only by `read` or after selection.
@@ -161,6 +173,7 @@ except MailError as exc:
 # mail.flag(account, mailbox, message_id, flagged=True)
 # mail.move(account, mailbox, message_id, 'Archive', destination_account=other_id)
 # mail.move(account, mailbox, message_id, 'mbox:OTHER_ACCOUNT:Archive')  # ID destination
+# mail.delete(account, mailbox, message_id)  # Mail's delete: Trash or permanent, per message location
 # mail.send(to=['recipient@example.com'], subject='Hello', body='Message text')
 ```
 
@@ -187,6 +200,7 @@ rather than returning a partial successful result. Strict mode is the default;
 | `mark-read` | `{id, read}` |
 | `flag` | `{id, flagged}` |
 | `move` | `{moved, destination_account, destination}` |
+| `delete` | `{deleted}` |
 | `send` | `{accepted}` |
 | `clear-cache` | `{cleared}` (CLI only) |
 
@@ -235,8 +249,8 @@ link it into a Hermes skills directory to give an agent the `maily` playbook.
 ## Verified message targeting and sender cleanup
 
 Prefer a message reference for delayed actions or loops. Python `read`,
-`mark_read`, `flag`, and `move` accept a listing message dictionary in place
-of the integer ID. CLI equivalents accept `--reference-file message.json`
+`mark_read`, `flag`, `move`, and `delete` accept a listing message dictionary
+in place of the integer ID. CLI equivalents accept `--reference-file message.json`
 in place of the positional integer, with the usual account/mailbox options.
 `Mail.message_reference(row)` extracts the six required identity fields:
 account, mailbox, RFC `message_id`, sender, subject and received timestamp.
@@ -252,6 +266,7 @@ For example, save one message object from a JSON listing as `message.json`, then
 ```sh
 maily --json read -a ACCOUNT_ID -m INBOX --reference-file message.json
 maily --json move -a ACCOUNT_ID -m INBOX --reference-file message.json --destination Archive
+maily --json delete -a ACCOUNT_ID -m INBOX --reference-file message.json
 ```
 
 To trash by sender, first select the account's actual Trash mailbox using

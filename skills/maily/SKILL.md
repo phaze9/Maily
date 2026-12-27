@@ -23,8 +23,8 @@ checkout shim: `bin/maily`). Use the venv binary directly if needed:
 
 ## When to Use
 
-Use when the user asks to search, read, list, move, flag, mark-read, or send
-mail through the local macOS Mail app. For server-side IMAP/SMTP access use
+Use when the user asks to search, read, list, move, delete, flag, mark-read,
+or send mail through the local macOS Mail app. For server-side IMAP/SMTP access use
 the himalaya skill instead.
 
 ## Prerequisites
@@ -74,6 +74,9 @@ the himalaya skill instead.
   in single-query mode; only trivial `get name of every account/mailbox` passes).
   Never burn attempts on osascript for message-level reads or deletes — maily is
   the only guard-safe path.
+- Busy Mail also makes read-only listings fail with the generic timeout object
+  (`{"error":"Mail timed out; a write may have completed..."}`, exit 1). For pure
+  reads that wording is boilerplate — safe to retry with a longer `--timeout`.
 - Bodies are fetched only by `read` (or after interactive selection) — never dump
   bodies into logs unless the user asked.
 - Metadata is cached 5 min in `~/.cache/maily` (0600 files); use `--no-cache` to refresh.
@@ -82,7 +85,7 @@ the himalaya skill instead.
   `messages` allows id,message_id,subject,sender,received,read,flagged,account,mailbox).
   Drop `message_id` only when the row will not feed `--reference-file`.
 - Writes invalidate the cache but may fail AFTER a write took effect — inspect Mail
-  before retrying sends or moves. Maily never auto-retries writes.
+  before retrying sends, moves or deletes. Maily never auto-retries writes.
 - Text bodies only; attachments/rich HTML are not supported.
 
 ## Common operations
@@ -100,6 +103,7 @@ maily --json read -a ACCOUNT_ID -m INBOX 123
 maily --json mark-read -a ACCOUNT_ID -m INBOX 123 --unread
 maily --json flag -a ACCOUNT_ID -m INBOX 123 --unflagged
 maily --json move -a ACCOUNT_ID -m INBOX 123 --destination Archive
+maily --json delete -a ACCOUNT_ID -m INBOX 123
 maily clear-cache
 ```
 
@@ -159,6 +163,27 @@ JSON outcome report: `completed` means accepted by Mail; `missing`, `ambiguous`,
 whole in-flight batch uncertain. Never retry the original plan blindly or fall
 back to raw osascript: inspect fresh source/destination listings, then build a
 new plan for confirmed remaining messages. Reduce batch size for slow mailboxes.
+
+## Delete (single message; verify removal)
+
+`maily delete` runs Mail's own delete command on one verified message
+(integer ID or `--reference-file`, same rails as `move`):
+
+```bash
+maily --json delete -a ACCOUNT_ID -m INBOX 123
+maily --json delete -a ACCOUNT_ID -m INBOX --reference-file message.json
+```
+
+Outside Trash, Mail normally moves the message to the account's Trash mailbox
+(or removes it immediately, per the account's mailbox-behavior settings).
+Maily cannot undo the outcome and never infers the Trash role. The result only
+means Mail accepted the command — verified 2026-12-27 on an IMAP account: a
+delete against a message already in Trash returned `{"deleted": true}` twice
+while the message remained in the listing for minutes. Never treat a delete
+result as removal; re-list the mailbox to confirm. Do not rely on `delete` to
+purge Trash — use Mail's own Empty Trash for that. Verify the target reference
+first; treat a timeout as "may have completed" and inspect Mail before
+retrying. There is no batched delete plan yet.
 
 ## Notes
 

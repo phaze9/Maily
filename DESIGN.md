@@ -8,7 +8,7 @@ for changes, verification status, and follow-up work.
 ## Components and transport
 
 - `src/maily/api.py`: public `Mail` API, mailbox addressing, search, message
-  targeting, read/status/move/send operations, and trash plans.
+  targeting, read/status/move/delete/send operations, and trash plans.
 - `src/maily/bridge.py`: AppleScript helpers and `osascript -` subprocess
   transport; Foundation JSON serialization preserves arbitrary message text.
   Scripts are passed on stdin without shell interpolation.
@@ -100,6 +100,13 @@ These references are identity evidence rather than globally unique permanent
 IDs. RFC IDs may be absent or duplicated, and indistinguishable metadata remains
 ambiguous. Mail provides no transaction preventing an external change between
 verification and mutation.
+
+`delete` targets a message the same way and then runs Mail's own `delete`
+command. Maily does not infer or validate the Trash role and cannot undo the
+outcome. The result only means Mail accepted the command: on an IMAP account,
+a delete against a message already in Trash was observed to report success
+while the message remained (verified 2026-12-27), so removal must be verified
+in the mailbox, not inferred from the result.
 
 ## Fixed trash plans
 

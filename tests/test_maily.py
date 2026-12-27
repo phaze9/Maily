@@ -146,6 +146,40 @@ class Tests(unittest.TestCase):
                 result = CliRunner().invoke(cli, ['--json', 'apply-trash-plan', 'plan.json'])
                 self.assertEqual(result.exit_code, 1)
 
+    def test_delete_uses_verified_targeting(self):
+        fake = Fake([True])
+        mail = Mail(cache=False, transport=fake)
+        self.assertEqual(mail.delete('a', 'INBOX', 123), {"deleted": True})
+        script = fake.scripts[-1]
+        self.assertIn('whose id is 123', script)
+        self.assertIn('tell application "Mail" to delete m', script)
+        self.assertLess(script.index('set m to item 1 of matches'), script.index('delete m'))
+        ref = mail.message_reference(mail._message(ROW, 'a', 'INBOX'))
+        mail.delete('a', 'INBOX', ref)
+        script = fake.scripts[-1]
+        self.assertNotIn('whose id is', script)
+        self.assertIn('message id is "<id@example.test>"', script)
+        self.assertLess(script.index('set verified'), script.index('delete m'))
+        mail.delete('a', 'INBOX', dict(ref, message_id=''))
+        self.assertIn('whose subject is', fake.scripts[-1])
+        for bad in ('1 or true', 0, -5, True, 1.5):
+            with self.assertRaises(ValueError):
+                mail.delete('a', 'INBOX', bad)
+        self.assertEqual(len(fake.scripts), 3)
+        with patch.object(mail, '_write', side_effect=MailError('timeout')) as write:
+            with self.assertRaises(MailError):
+                mail.delete('a', 'INBOX', 123)
+        self.assertEqual(write.call_count, 1)
+        with CliRunner().isolated_filesystem():
+            Path('msg.json').write_text(json.dumps(ref))
+            with patch.object(Mail, 'delete', return_value={"deleted": True}) as delete:
+                result = CliRunner().invoke(cli, ['--json', 'delete', '-a', 'a', '-m', 'INBOX', '123'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(json.loads(result.output), {"deleted": True})
+                result = CliRunner().invoke(cli, ['--json', 'delete', '-a', 'a', '-m', 'INBOX', '--reference-file', 'msg.json'])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(delete.call_count, 2)
+
     def test_reported_sender_and_dash_regressions(self):
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'newsletter'))
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'aisecret'))
@@ -477,6 +511,10 @@ class Tests(unittest.TestCase):
         ref = mail.message_reference(mail._message(ROW, 'a', 'INBOX'))
         mail.move('a', 'INBOX', ref, 'Trash')
         mail.move('a', 'INBOX', dict(ref, message_id=''), 'Trash')
+        fake.response = [True]
+        mail.delete('a', 'INBOX', 123)
+        mail.delete('a', 'INBOX', ref)
+        mail.delete('a', 'INBOX', dict(ref, message_id=''))
         fake.response = [["completed", ""], ["completed", ""]]
         mail.apply_move_plan(dict(version=1, destination_account='b', destination='Trash',
                                   messages=[ref, dict(ref, message_id='', subject='other')]))

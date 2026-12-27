@@ -541,6 +541,26 @@ end tell
         self._write(script)
         return {"moved": True, "destination_account": target_account, "destination": destination}
 
+    def delete(self, account, mailbox, message_id):
+        """Delete one message through Mail's own delete command.
+
+        Mail's delete is the UI's delete: outside Trash it normally moves the
+        message to the account's Trash mailbox (or removes it immediately, per
+        the account's mailbox-behavior settings). Maily cannot undo the outcome
+        and does not infer or validate the Trash role. The target is verified
+        exactly like `move` before the delete runs.
+
+        The returned flag only means Mail accepted the delete command without
+        error. On an IMAP account, a delete against a message already in Trash
+        was observed to report success while the message remained (verified
+        2026-12-27), so callers must verify removal in the mailbox before
+        treating a delete as complete.
+        """
+        script = self._target(account, mailbox, message_id)
+        script += 'tell application "Mail" to delete m\nreturn my jsonOutput({true})'
+        self._write(script)
+        return {"deleted": True}
+
     def send(self, *, to, subject, body, sender=None, cc=(), bcc=()):
         """Explicitly send via Mail. True means Mail accepted, not delivered."""
         if isinstance(to, str) or isinstance(cc, str) or isinstance(bcc, str):

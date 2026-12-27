@@ -215,6 +215,25 @@ def move(ctx, **kwargs):
     output(ctx, ctx.obj["mail"].move(**kwargs))
 
 
+@cli.command()
+@location
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
+@click.pass_context
+@guarded
+def delete(ctx, **kwargs):
+    """Delete one message like Mail's Delete key; Maily cannot undo this. The result only means Mail accepted the delete — verify the message is gone, especially for messages already in an IMAP Trash."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    output(ctx, ctx.obj["mail"].delete(**kwargs))
+
+
 @cli.command("preview-move")
 @listing
 @click.option("--destination", required=True, help="Any destination path or mailbox ID, including Trash.")
