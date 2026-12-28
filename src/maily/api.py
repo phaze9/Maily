@@ -1,5 +1,6 @@
 """Public synchronous API. Results are JSON-compatible dictionaries."""
 import re
+import time
 import unicodedata
 from datetime import date, datetime
 from urllib.parse import quote, unquote
@@ -560,6 +561,100 @@ end tell
         script += 'tell application "Mail" to delete m\nreturn my jsonOutput({true})'
         self._write(script)
         return {"deleted": True}
+
+    def hard_delete(self, account, mailbox, message_id, *, attempts=3):
+        """Attempt to PERMANENTLY delete one message (no Trash, no recovery).
+
+        Mail's AppleScript dictionary exposes no expunge/purge command, so
+        permanent deletion can only be approximated: mark the message with the
+        `deleted status` flag (the IMAP \\Deleted flag) and force an account
+        synchronize, which expunges flagged messages. This is a known-fragile
+        path — Mail's setter for `deleted status` raises "-609 Connection is
+        invalid" while still committing the mark only intermittently (observed
+        2026-12-27: 1 of 8 attempts), so the flag is set up to `attempts` times
+        and the result is VERIFIED by re-counting the message in a separate
+        retried call (fresh AppleScript connection; the setter's -609 errors
+        poison the in-script connection, and post-synchronize state is
+        transient).
+
+        Returns {"permanent": True} only when the message is confirmed gone.
+        Otherwise returns {"permanent": False, ...} describing the remaining
+        state; the message is left wherever it was (never silently lost).
+        Only IMAP accounts are supported: On My Mac messages cannot be
+        expunged through AppleScript at all.
+
+        This is a write: like `delete`, it invalidates cached metadata and is
+        never retried automatically.
+        """
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            raise ValueError("attempts must be a positive integer")
+        account, mailbox = resolve_mailbox(account, mailbox)
+        if not account:
+            raise MailError("hard delete requires an IMAP account; On My Mac messages cannot be permanently deleted through AppleScript")
+        script = self._target(account, mailbox, message_id)
+        script += f'''tell application "Mail"
+set marked to false
+set attempts to 0
+repeat with attemptNum from 1 to {attempts}
+set attempts to attemptNum
+try
+set deleted status of m to true
+end try
+set curStatus to false
+try
+set curStatus to deleted status of m
+end try
+if curStatus is true then
+set marked to true
+try
+synchronize with account id {q(account)}
+end try
+exit repeat
+end if
+end repeat
+return my jsonOutput({{marked: marked, attempts: attempts}})
+end tell
+'''
+        result = self._write(script)
+        marked = bool(isinstance(result, dict) and result.get("marked"))
+        attempts_used = result.get("attempts") if isinstance(result, dict) else attempts
+        remaining = self._count_message(account, mailbox, message_id)
+        if remaining is None:
+            return {"permanent": False, "marked": marked, "attempts": attempts_used,
+                    "remaining": None,
+                    "note": ("removal could not be confirmed (Mail returned transient errors "
+                             "during verification); the message may already be gone — re-check "
+                             "the mailbox before retrying")}
+        return {"permanent": remaining == 0, "marked": marked, "attempts": attempts_used,
+                "remaining": remaining}
+
+    def _count_message(self, account, mailbox, message_id, *, verify_attempts=4):
+        """Count one message (integer id or frozen reference) in a fresh call.
+
+        The setter's -609 errors poison the AppleEvent connection for the rest
+        of the script, and post-synchronize state is transient, so verification
+        runs in a separate call (fresh connection) with retries. For references
+        without an RFC Message-ID the subject predicate can over-count; that
+        only ever defers a `permanent` claim, never fakes one.
+        """
+        if isinstance(message_id, dict):
+            ref = self.message_reference(message_id)
+            predicate = ('message id is ' + q(ref["message_id"])) if ref["message_id"] else ('subject is ' + q(ref["subject"]))
+        else:
+            predicate = f'id is {message_id}'
+        script = self._box(account, mailbox) + f'''tell application "Mail"
+set matches to (messages of b whose {predicate})
+return my jsonOutput({{remaining: (count of matches)}})
+end tell
+'''
+        for _ in range(verify_attempts):
+            try:
+                result = self.transport.run(script)
+                if isinstance(result, dict) and isinstance(result.get("remaining"), int):
+                    return result["remaining"]
+            except MailError:
+                time.sleep(1.0)
+        return None
 
     def send(self, *, to, subject, body, sender=None, cc=(), bcc=()):
         """Explicitly send via Mail. True means Mail accepted, not delivered."""

@@ -8,7 +8,8 @@ for changes, verification status, and follow-up work.
 ## Components and transport
 
 - `src/maily/api.py`: public `Mail` API, mailbox addressing, search, message
-  targeting, read/status/move/delete/send operations, and trash plans.
+  targeting, read/status/move/delete/hard-delete/send operations, and trash
+  plans.
 - `src/maily/bridge.py`: AppleScript helpers and `osascript -` subprocess
   transport; Foundation JSON serialization preserves arbitrary message text.
   Scripts are passed on stdin without shell interpolation.
@@ -107,6 +108,19 @@ outcome. The result only means Mail accepted the command: on an IMAP account,
 a delete against a message already in Trash was observed to report success
 while the message remained (verified 2026-12-27), so removal must be verified
 in the mailbox, not inferred from the result.
+
+`hard_delete` attempts the permanent deletion the dictionary cannot name:
+there is no expunge, purge, or erase command, only per-object `delete`. It
+sets the `deleted status` flag (the IMAP deleted flag) and forces an account
+synchronize, which expunges flagged messages. That setter is fragile — it
+intermittently raises "-609 Connection is invalid" while committing the mark
+only about 1 attempt in 8 (verified 2026-12-27) — and its errors poison the
+AppleEvent connection for the rest of the script. The mark is therefore
+retried inside one invocation, and removal is verified by re-counting the
+message in a separate, retried invocation over a fresh connection. `permanent`
+is reported only on confirmed removal; the message is otherwise left where it
+was, never silently lost. Only IMAP accounts are supported; On My Mac messages
+cannot be expunged through AppleScript at all.
 
 ## Fixed trash plans
 

@@ -53,6 +53,7 @@ Writes are never retried automatically.
 | `flag` | Set or clear flagged status |
 | `move` | Move to a mailbox in the same or another account |
 | `delete` | Delete one message like Mail's Delete key; success does not guarantee removal — verify |
+| `hard-delete` | Attempt to permanently delete one message (IMAP only); `permanent: true` only when its removal is confirmed |
 | `send` | Send a plain-text message immediately |
 | `pick` | Select a message with fzf and read it |
 | `clear-cache` | Remove cached metadata |
@@ -84,6 +85,8 @@ maily --json flag -a ACCOUNT_ID -m INBOX 123 --unflagged
 maily --json move -a ACCOUNT_ID -m INBOX 123 --destination Archive
 # Add --destination-account OTHER_ACCOUNT_ID for a move to another account.
 maily --json delete -a ACCOUNT_ID -m INBOX 123
+# Attempt permanent deletion (verified; IMAP accounts only):
+maily --json hard-delete -a ACCOUNT_ID -m Trash 123 --attempts 5
 maily pick -a ACCOUNT_ID -m INBOX --limit 100
 maily clear-cache
 ```
@@ -140,6 +143,21 @@ command, so always verify the message is gone before treating a delete as
 complete. Like send, an error or timeout can occur after the delete took
 effect; inspect Mail before retrying.
 
+`hard-delete` attempts a PERMANENT deletion (no Trash, no recovery) on an IMAP
+account. Mail's scripting dictionary has no expunge command, so it sets the
+message's deleted flag and forces an account synchronize, which expunges
+flagged messages. The flag setter is fragile — it intermittently raises "-609
+Connection is invalid" while committing the mark only about 1 attempt in 8
+(verified 2026-12-27) — so the command retries the mark (`--attempts`, default
+3, maximum 10) and then verifies removal in a separate call. It returns
+`{"permanent": true}` only when the message is confirmed gone; otherwise the
+result reports `marked`, `attempts`, and `remaining`, and the message is left
+where it was. If verification itself fails, `remaining` is `null` with a note —
+re-check the mailbox before retrying. On My Mac messages cannot be expunged
+through AppleScript and are rejected. Use it mainly for messages already in
+Trash; like every write here, an error or timeout can occur after the deletion
+took effect.
+
 `pick` uses fzf with a bat (or cat) metadata preview, then reads the selected
 message. Without a TTY it lists metadata and does not wait for input. Bodies
 are fetched only by `read` or after selection.
@@ -174,6 +192,7 @@ except MailError as exc:
 # mail.move(account, mailbox, message_id, 'Archive', destination_account=other_id)
 # mail.move(account, mailbox, message_id, 'mbox:OTHER_ACCOUNT:Archive')  # ID destination
 # mail.delete(account, mailbox, message_id)  # Mail's delete: Trash or permanent, per message location
+# mail.hard_delete(account, mailbox, message_id, attempts=3)  # Verified permanent deletion; IMAP only
 # mail.send(to=['recipient@example.com'], subject='Hello', body='Message text')
 ```
 
@@ -201,6 +220,7 @@ rather than returning a partial successful result. Strict mode is the default;
 | `flag` | `{id, flagged}` |
 | `move` | `{moved, destination_account, destination}` |
 | `delete` | `{deleted}` |
+| `hard-delete` | `{permanent, marked, attempts, remaining}`; `permanent` true only when removal is confirmed |
 | `send` | `{accepted}` |
 | `clear-cache` | `{cleared}` (CLI only) |
 

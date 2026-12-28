@@ -180,6 +180,66 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(delete.call_count, 2)
 
+    def test_hard_delete_verified_and_guards(self):
+        class TwoStep:
+            """Routes the mark-script call vs the verification call; verify may raise."""
+            def __init__(self, mark, verify):
+                self.mark = mark
+                self.verify = verify
+                self.scripts = []
+            def run(self, script):
+                self.scripts.append(script)
+                if 'remaining' in script:
+                    if isinstance(self.verify, Exception):
+                        raise self.verify
+                    return self.verify
+                return self.mark
+
+        # Success: the setter committed the mark; verification confirms deletion.
+        fake = TwoStep({"marked": True, "attempts": 1}, {"remaining": 0})
+        mail = Mail(cache=False, transport=fake)
+        self.assertEqual(mail.hard_delete('a', 'INBOX', 123),
+                         {"permanent": True, "marked": True, "attempts": 1, "remaining": 0})
+        mark_script, verify_script = fake.scripts
+        self.assertIn('set deleted status of m to true', mark_script)
+        self.assertIn('synchronize with account id "a"', mark_script)
+        self.assertIn('repeat with attemptNum from 1 to 3', mark_script)
+        self.assertIn('whose id is 123', verify_script)  # re-count in a separate call
+
+        # Failure: the setter never commits; verification shows the message remains.
+        fake = TwoStep({"marked": False, "attempts": 3}, {"remaining": 1})
+        mail = Mail(cache=False, transport=fake)
+        self.assertEqual(mail.hard_delete('a', 'INBOX', 123),
+                         {"permanent": False, "marked": False, "attempts": 3, "remaining": 1})
+
+        # Verification is retried in a fresh call; persistent errors -> honest note.
+        fake = TwoStep({"marked": False, "attempts": 3},
+                       MailError("Mail got an error: Connection is invalid."))
+        mail = Mail(cache=False, transport=fake)
+        with patch('maily.api.time.sleep'):
+            result = mail.hard_delete('a', 'INBOX', 123)
+        self.assertFalse(result["permanent"])
+        self.assertIsNone(result["remaining"])
+        self.assertIn("note", result)
+        self.assertEqual(sum('remaining' in s for s in fake.scripts), 4)
+
+        # On My Mac cannot be expunged through AppleScript.
+        mail = Mail(cache=False, transport=Fake())
+        with self.assertRaises(MailError):
+            mail.hard_delete('', 'INBOX', 123)
+        # Invalid attempts count.
+        with self.assertRaises(ValueError):
+            mail.hard_delete('a', 'INBOX', 123, attempts=0)
+        # Unexpected transport shape must not be reported as success.
+        mail = Mail(cache=False, transport=Fake([True]))
+        self.assertEqual(mail.hard_delete('a', 'INBOX', 123)["permanent"], False)
+        # CLI wiring passes through and renders the API result.
+        with patch.object(Mail, 'hard_delete', return_value={"permanent": True, "attempts": 1}) as hd:
+            result = CliRunner().invoke(cli, ['--json', 'hard-delete', '-a', 'a', '-m', 'INBOX', '123'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(json.loads(result.output), {"permanent": True, "attempts": 1})
+            self.assertEqual(hd.call_count, 1)
+
     def test_reported_sender_and_dash_regressions(self):
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'newsletter'))
         self.assertTrue(sender_matches('AI Secret <newsletter@aisecret.us>', 'aisecret'))

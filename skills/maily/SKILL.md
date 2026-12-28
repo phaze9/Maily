@@ -23,9 +23,9 @@ checkout shim: `bin/maily`). Use the venv binary directly if needed:
 
 ## When to Use
 
-Use when the user asks to search, read, list, move, delete, flag, mark-read,
-or send mail through the local macOS Mail app. For server-side IMAP/SMTP access use
-the himalaya skill instead.
+Use when the user asks to search, read, list, move, delete, permanently
+delete (hard-delete), flag, mark-read, or send mail through the local macOS
+Mail app. For server-side IMAP/SMTP access use the himalaya skill instead.
 
 ## Prerequisites
 
@@ -184,6 +184,31 @@ result as removal; re-list the mailbox to confirm. Do not rely on `delete` to
 purge Trash — use Mail's own Empty Trash for that. Verify the target reference
 first; treat a timeout as "may have completed" and inspect Mail before
 retrying. There is no batched delete plan yet.
+
+## Hard delete (permanent; verified, best-effort, IMAP only)
+
+`maily hard-delete` attempts PERMANENT deletion (no Trash, no recovery) of one
+verified message (integer ID or `--reference-file`, same rails as `move`):
+
+```bash
+maily --json hard-delete -a ACCOUNT_ID -m Trash 123
+maily --json hard-delete -a ACCOUNT_ID -m Trash --reference-file message.json --attempts 5
+```
+
+Mail's AppleScript dictionary has NO expunge/purge/erase command (confirmed
+against `Mail.sdef`), so this sets the message's `deleted status` (IMAP
+`\Deleted`) flag and forces an account synchronize, which expunges flagged
+messages. That setter is fragile: it intermittently raises "-609 Connection is
+invalid" while committing the mark only ~1 attempt in 8 (verified 2026-12-27),
+and a 0/20 run is normal. `hard-delete` therefore retries the mark
+(`--attempts`, default 3, max 10) and then VERIFIES removal in a separate call,
+returning `{"permanent": true}` only when the message is confirmed gone. A
+`{permanent: false, ...}` result is the common case, not an error — the message
+is left in place, never silently lost. Use it mainly for messages already in
+Trash. On My Mac messages cannot be expunged via AppleScript and are rejected.
+Do NOT use raw osascript for this; maily is the guard-safe path. For emptying a
+whole Trash, Mail's own Empty Trash (or the account's "remove after delete"
+settings) is the reliable route, not this command.
 
 ## Notes
 

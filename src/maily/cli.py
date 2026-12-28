@@ -234,6 +234,26 @@ def delete(ctx, **kwargs):
     output(ctx, ctx.obj["mail"].delete(**kwargs))
 
 
+@cli.command("hard-delete")
+@location
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
+@click.option("--attempts", type=click.IntRange(1, 10), default=3, help="How many times to set the deleted flag before giving up (each attempt is verified).")
+@click.pass_context
+@guarded
+def hard_delete(ctx, **kwargs):
+    """Attempt to PERMANENTLY delete one message (no Trash, no recovery). Verified: reports permanent=true only when the message is confirmed gone. Fragile — Mail's AppleScript has no true expunge; IMAP accounts only."""
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    output(ctx, ctx.obj["mail"].hard_delete(**kwargs))
+
+
 @cli.command("preview-move")
 @listing
 @click.option("--destination", required=True, help="Any destination path or mailbox ID, including Trash.")
