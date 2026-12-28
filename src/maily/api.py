@@ -189,7 +189,7 @@ end accountParent
         return result
 
     def messages(self, account, mailbox, *, limit=50, offset=0, subject=None,
-                 sender=None, after=None, before=None, unread=False, strict=True):
+                 sender=None, after=None, before=None, unread=False, flagged=False, strict=True):
         """Page in Mail's native order; date boundaries use local midnight, before exclusive.
 
         With strict=True (default), subject and sender filters are matched as
@@ -223,7 +223,9 @@ set time of {name} to 0
                 filters.append(f'date received {op} {name}')
         if unread:
             filters.append("read status is false")
-        key = ["messages-v2", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread, strict]
+        if flagged:
+            filters.append("flagged status is true")
+        key = ["messages-v2", account, mailbox, limit, offset, subject, sender, str(after), str(before), unread, flagged, strict]
         if not strict or (subject is None and sender is None):
             script = self._box(account, mailbox) + setup + 'set rows to {}\ntell application "Mail"\n'
             if filters:
@@ -498,6 +500,85 @@ end if
                                   error=detail)
                     stopped = True
             outcomes.append(result)
+        return {"outcomes": outcomes, "stopped": stopped}
+
+    def preview_flag(self, account, mailbox, *, page_size=100, **filters):
+        """Freeze an uncached selection as a flag plan (see apply_flag_plan)."""
+        account, mailbox = resolve_mailbox(account, mailbox)
+        rows = Mail(cache=False, transport=self.transport).all_messages(
+            account, mailbox, page_size=page_size, **filters)
+        refs = [self.message_reference(row) for row in rows]
+        unique = {tuple(ref.values()): ref for ref in refs}
+        return {"version": 1, "messages": list(unique.values())}
+
+    def apply_flag_plan(self, plan, *, batch_size=50, flagged=True):
+        """Flag or unflag frozen references in bounded invocations; never retry.
+
+        A lost batch response makes every reference in that batch uncertain.
+        Later batches stop. Flag changes are idempotent, so re-applying the
+        same plan after an uncertain stop is safe.
+        """
+        if type(batch_size) is not int or not 1 <= batch_size <= 100:
+            raise ValueError("batch_size must be 1..100")
+        if not isinstance(flagged, bool):
+            raise ValueError("flagged must be a boolean")
+        if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != 1 or not isinstance(plan.get("messages"), list):
+            raise ValueError("Invalid flag plan")
+        refs = [self.message_reference(row) for row in plan["messages"]]
+        seen = set()
+        # Validate and encode ALL references before the first write, including NULs.
+        targets = []
+        for ref in refs:
+            key = tuple(ref.values())
+            if key in seen:
+                raise ValueError("Duplicate reference in flag plan")
+            seen.add(key)
+            targets.append(self._reference_target(ref["account"], ref["mailbox"], ref))
+        outcomes = []
+        stopped = False
+        for start in range(0, len(refs), batch_size):
+            batch = refs[start:start + batch_size]
+            if stopped:
+                outcomes.extend({"reference": ref, "status": "not_attempted"} for ref in batch)
+                continue
+            script = f'set flagValue to {q(flagged)}\nset results to {{}}\nset halted to false\n'
+            for target in targets[start:start + batch_size]:
+                script += '''if halted then
+set end of results to {"not_attempted", ""}
+else
+set flagging to false
+try
+''' + target + '''set flagging to true
+tell application "Mail" to set flagged status of m to flagValue
+set end of results to {"completed", ""}
+on error detail number errnum
+set outcome to "uncertain"
+if not flagging then
+if detail contains "MAILY_MISSING:" then set outcome to "missing"
+if detail contains "MAILY_AMBIGUOUS:" then set outcome to "ambiguous"
+end if
+set end of results to {outcome, detail}
+set halted to true
+end try
+end if
+'''
+            script += 'return my jsonOutput(results)'
+            try:
+                rows = self._write(script)
+                allowed = {"completed", "missing", "ambiguous", "uncertain", "not_attempted"}
+                if (not isinstance(rows, list) or len(rows) != len(batch)
+                        or any(not isinstance(row, list) or len(row) != 2
+                               or not isinstance(row[0], str) or row[0] not in allowed
+                               or not isinstance(row[1], str) for row in rows)):
+                    raise MailError("Invalid batch response; inspect Mail before retrying")
+            except MailError as exc:
+                rows = [["uncertain", str(exc)] for _ in batch]
+            for ref, (status, detail) in zip(batch, rows):
+                result = {"reference": ref, "status": status}
+                if detail:
+                    result["error"] = detail
+                outcomes.append(result)
+                stopped = stopped or status != "completed"
         return {"outcomes": outcomes, "stopped": stopped}
 
     def _target(self, account, mailbox, message_id):

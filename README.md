@@ -156,7 +156,9 @@ where it was. If verification itself fails, `remaining` is `null` with a note �
 re-check the mailbox before retrying. On My Mac messages cannot be expunged
 through AppleScript and are rejected. Use it mainly for messages already in
 Trash; like every write here, an error or timeout can occur after the deletion
-took effect.
+took effect. Because the mark is fragile, the reliable selective alternative is
+bulk flagging plus a manual purge in Mail.app — see the flag-based hard delete
+section below.
 
 `pick` uses fzf with a bat (or cat) metadata preview, then reads the selected
 message. Without a TTY it lists metadata and does not wait for input. Bodies
@@ -356,3 +358,40 @@ inspect fresh source and destination listings and create a new selection.
 There are no automatic retries or rollback. `completed` means Mail accepted
 the move, not confirmed server synchronization. The timeout applies per batch;
 reduce batch size for slow accounts. Live move performance has not been benchmarked.
+
+## Flag-based hard delete (reliable; manual purge in Mail.app)
+
+`hard-delete` is fragile: Mail's `deleted status` setter succeeds about 1
+attempt in 8. The reliable permanent-delete path is to flag messages in bulk
+and purge them manually in Mail.app. The `flagged status` setter is reliable
+(verified 9/9 references in an IMAP Trash plus 3/3 flag/unflag cycles,
+2026-12-28), never triggers expunge, and is fully reversible — a pure marker.
+
+```bash
+# 1. Freeze the selection (same filters as `messages`; uncached, all pages):
+maily preview-flag -a ACCOUNT_ID -m Trash --sender spammer.example > flag-plan.json
+# 2. Flag every frozen reference in bounded verified batches:
+maily --json apply-flag-plan flag-plan.json --batch-size 50 > flag-result.json
+# 3. Audit what is marked (the flag survives being in Trash):
+maily --json messages -a ACCOUNT_ID -m Trash --flagged --fields id,subject,flagged
+# 4. Undo a mistaken flagging in bulk:
+maily --json apply-flag-plan flag-plan.json --unflagged
+```
+
+Then purge in Mail.app: open the Trash mailbox, type `flag` in the search
+field and choose "Message is flagged" (German Mail UI: "Meldung ist markiert"),
+select all (Cmd+A) and delete — Mail permanently deletes messages that live in
+Trash after confirmation. Flagged messages also appear in Mail's built-in
+Flagged/Markiert smart mailbox; purge from Trash unless every flagged message
+really lives in Trash.
+
+Python: `plan = mail.preview_flag(account, mailbox, sender="example.com")`,
+then `result = mail.apply_flag_plan(plan, batch_size=50, flagged=True)`.
+Execution shares the bulk-move rails: the whole plan is validated and
+deduplicated before writing, each frozen reference is verified immediately
+before its write, batches use one AppleScript invocation (default 50, range
+1-100), the first failure stops further writes, the CLI exits 1, and nothing
+is retried. Unlike moves, flag changes are idempotent, so reapplying the plan
+after an uncertain stop is safe. `preview-flag` accepts the same subject,
+sender, date, unread, flagged and strict/loose filters as `messages`; without
+filters it selects the whole mailbox.

@@ -109,6 +109,7 @@ def listing(fn):
         ("after", {"help": "Inclusive YYYY-MM-DD, local time."}),
         ("before", {"help": "Exclusive YYYY-MM-DD, local time."}),
         ("unread", {"is_flag": True}),
+        ("flagged", {"is_flag": True, "help": "Only messages with the flag set."}),
     ):
         fn = click.option("--" + name, **opts)(fn)
     fn = click.option(
@@ -275,6 +276,31 @@ def preview_move(ctx, **kwargs):
 def apply_move_plan(ctx, plan_file, batch_size):
     """Move only frozen plan references, in bounded batches."""
     result = ctx.obj["mail"].apply_move_plan(json.load(plan_file), batch_size=batch_size)
+    output(ctx, result)
+    if result["stopped"]:
+        ctx.exit(1)
+
+
+@cli.command("preview-flag")
+@listing
+@click.pass_context
+@guarded
+def preview_flag(ctx, **kwargs):
+    """Preview all matching messages as a fixed JSON flag plan; never writes."""
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    kwargs["page_size"] = kwargs.pop("limit")
+    click.echo(json.dumps(ctx.obj["mail"].preview_flag(**kwargs), ensure_ascii=False, separators=(",", ":")))
+
+
+@cli.command("apply-flag-plan")
+@click.argument("plan_file", type=click.File("r", encoding="utf-8"))
+@click.option("--batch-size", default=50, type=click.IntRange(1, 100), show_default=True)
+@click.option("--flagged/--unflagged", default=True, help="Set or clear the flag (default: set).")
+@click.pass_context
+@guarded
+def apply_flag_plan(ctx, plan_file, batch_size, flagged):
+    """Flag or unflag only frozen plan references, in bounded batches."""
+    result = ctx.obj["mail"].apply_flag_plan(json.load(plan_file), batch_size=batch_size, flagged=flagged)
     output(ctx, result)
     if result["stopped"]:
         ctx.exit(1)

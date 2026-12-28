@@ -8,8 +8,8 @@ for changes, verification status, and follow-up work.
 ## Components and transport
 
 - `src/maily/api.py`: public `Mail` API, mailbox addressing, search, message
-  targeting, read/status/move/delete/hard-delete/send operations, and trash
-  plans.
+  targeting, read/status/move/delete/hard-delete/send operations, trash
+  plans, and flag plans.
 - `src/maily/bridge.py`: AppleScript helpers and `osascript -` subprocess
   transport; Foundation JSON serialization preserves arbitrary message text.
   Scripts are passed on stdin without shell interpolation.
@@ -120,7 +120,9 @@ retried inside one invocation, and removal is verified by re-counting the
 message in a separate, retried invocation over a fresh connection. `permanent`
 is reported only on confirmed removal; the message is otherwise left where it
 was, never silently lost. Only IMAP accounts are supported; On My Mac messages
-cannot be expunged through AppleScript at all.
+cannot be expunged through AppleScript at all. The reliable selective
+alternative is bulk flagging plus a manual purge in Mail.app; see flag plans
+below.
 
 ## Fixed trash plans
 
@@ -170,6 +172,20 @@ response makes the entire in-flight batch uncertain; later batches stop. The
 executor never retries. Cache invalidation runs even after transport failure.
 All results use the status vocabulary above, and a stopped CLI execution exits 1.
 The older `apply_trash_plan` retains its per-message execution behavior for compatibility.
+
+## Flag plans
+
+`preview_flag` freezes uncached all-page search results like `preview_move`,
+without a destination. `apply_flag_plan` reuses the same bounded-batch
+executor semantics — whole-plan validation and deduplication, fresh
+per-reference verification immediately before each write, one AppleScript
+invocation per batch, stop on first failure, no retries, cache invalidation
+after every attempted batch — but each verified write sets or clears the
+message's `flagged status` instead of moving it. Flag changes are idempotent,
+so reapplying a plan after an uncertain stop is safe. The flag is a durable
+marker for a manual purge in Mail.app: unlike the `deleted status` mark used
+by hard delete, setting it never triggers expunge and was observed reliable
+(9/9 references in an IMAP Trash, 2026-12-28).
 
 ## Reference approach
 

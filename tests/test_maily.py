@@ -101,6 +101,85 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 self.assertEqual(json.loads(result.output), plan)
 
+    def test_bulk_flag_plan_batches_and_stops(self):
+        row = ["completed", ""]
+        refs = [Mail.message_reference(Mail._message(raw_row(i, 'sender'), 'a', 'INBOX'))
+                for i in range(3)]
+        plan = dict(version=1, messages=refs)
+        fake = PagedFake([[row, row], [row]])
+        mail = Mail(cache=False, transport=fake)
+        result = mail.apply_flag_plan(plan, batch_size=2)
+        self.assertFalse(result['stopped'])
+        self.assertEqual(len(result['outcomes']), 3)
+        self.assertEqual(len(fake.scripts), 2)
+        self.assertIn('set flagValue to true', fake.scripts[0])
+        self.assertEqual(fake.scripts[0].count('set flagged status of m to flagValue'), 2)
+        self.assertEqual(fake.scripts[1].count('set flagged status of m to flagValue'), 1)
+        # Verification must precede the flag write in every target block.
+        self.assertLess(fake.scripts[0].index('MAILY_AMBIGUOUS'),
+                        fake.scripts[0].index('set flagged status'))
+        fake = Fake([row])
+        mail = Mail(cache=False, transport=fake)
+        mail.apply_flag_plan(dict(plan, messages=refs[:1]), flagged=False)
+        self.assertIn('set flagValue to false', fake.scripts[0])
+        # An uncertain batch stops later batches; flag writes are idempotent,
+        # so re-applying the plan is safe.
+        mail = Mail(cache=False, transport=Fake())
+        with patch.object(mail, '_write', side_effect=[[[ "completed", ""]], MailError('timeout')]) as write:
+            result = mail.apply_flag_plan(plan, batch_size=1)
+        self.assertEqual(write.call_count, 2)
+        self.assertEqual([r['status'] for r in result['outcomes']],
+                         ['completed', 'uncertain', 'not_attempted'])
+        # Invalid plans, sizes, and flags fail before any write.
+        fake = Fake([])
+        mail = Mail(cache=False, transport=fake)
+        for invalid in (dict(plan, messages=[refs[0], refs[0]]), dict(plan, messages=[{}]),
+                        dict(plan, version=2), dict(plan, messages=[dict(refs[0], subject='bad\x00')])):
+            with self.assertRaises(ValueError):
+                mail.apply_flag_plan(invalid)
+        for size in (0, 101, True, 1.5):
+            with self.assertRaises(ValueError):
+                mail.apply_flag_plan(plan, batch_size=size)
+        with self.assertRaises(ValueError):
+            mail.apply_flag_plan(plan, flagged='yes')
+        self.assertEqual(fake.scripts, [])
+        self.assertEqual(mail.apply_flag_plan(dict(plan, messages=[])), {'outcomes': [], 'stopped': False})
+
+    def test_preview_flag_freezes_uncached_selection(self):
+        ref = Mail.message_reference(Mail._message(ROW, 'a', 'INBOX'))
+        with patch.object(Mail, 'all_messages', return_value=[dict(ref, id=123)]) as listing:
+            mail = Mail(cache=False, transport=Fake([]))
+            preview = mail.preview_flag('a', 'INBOX', subject='invoice')
+            self.assertEqual(preview, dict(version=1, messages=[ref]))
+            self.assertEqual(listing.call_args.kwargs['subject'], 'invoice')
+        with patch.object(Mail, 'preview_flag', return_value=dict(version=1, messages=[ref])) as pf:
+            result = CliRunner().invoke(cli, ['preview-flag', '-a', 'a', '-m', 'INBOX', '--sender', 'x@example.test'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(json.loads(result.output), dict(version=1, messages=[ref]))
+            self.assertEqual(pf.call_args.kwargs['sender'], 'x@example.test')
+        with patch.object(Mail, 'apply_flag_plan', return_value={'outcomes': [], 'stopped': True}) as af:
+            with CliRunner().isolated_filesystem():
+                Path('plan.json').write_text(json.dumps(dict(version=1, messages=[ref])))
+                result = CliRunner().invoke(cli, ['--json', 'apply-flag-plan', 'plan.json', '--unflagged', '--batch-size', '10'])
+                self.assertEqual(result.exit_code, 1)
+                self.assertEqual(af.call_args.kwargs['flagged'], False)
+
+    def test_flagged_filter_and_cache_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Fake([ROW])
+            mail = Mail(transport=fake, cache_dir=tmp)
+            mail.messages('a', 'INBOX', flagged=True, limit=1)
+            self.assertIn('flagged status is true', fake.scripts[0])
+            mail.messages('a', 'INBOX', flagged=True, limit=1)
+            self.assertEqual(len(fake.scripts), 1)  # cache hit
+            mail.messages('a', 'INBOX', limit=1)
+            self.assertEqual(len(fake.scripts), 2)  # different filter -> different cache key
+            self.assertNotIn('flagged status is true', fake.scripts[1])
+        with patch.object(Mail, 'messages', return_value=[]) as listing:
+            result = CliRunner().invoke(cli, ['--json', 'messages', '-a', 'a', '-m', 'INBOX', '--flagged'])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(listing.call_args.kwargs['flagged'], True)
+
     def test_verified_references_and_frozen_trash_plan(self):
         fake = Fake([True])
         mail = Mail(cache=False, transport=fake)
@@ -578,6 +657,11 @@ class Tests(unittest.TestCase):
         fake.response = [["completed", ""], ["completed", ""]]
         mail.apply_move_plan(dict(version=1, destination_account='b', destination='Trash',
                                   messages=[ref, dict(ref, message_id='', subject='other')]))
+        fake.response = [["completed", ""], ["completed", ""]]
+        mail.apply_flag_plan(dict(version=1,
+                                  messages=[ref, dict(ref, message_id='', subject='other')]))
+        fake.response = [["completed", ""]]
+        mail.apply_flag_plan(dict(version=1, messages=[ref]), flagged=False, batch_size=1)
         fake.response = [True]
         mail.send(to=['a@example.test'], cc=['b@example.test'], bcc=['c@example.test'], sender='me@example.test', subject='"\\\n', body='Hello\n世界')
         with tempfile.TemporaryDirectory() as tmp:

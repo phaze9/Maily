@@ -65,6 +65,7 @@ Mail app. For server-side IMAP/SMTP access use the himalaya skill instead.
   boundaries and normalize typographic dashes; strict senders match address/domain
   queries or name-word/address/domain-label prefixes. Use `--loose` for arbitrary substrings
   such as `--sender secret --loose` (also finds newsletter@aisecret.us).
+  `--flagged` narrows listings to flagged messages.
 - For complete audits use `messages --all`; `--limit` sets page size (max 1000),
   not a total cap. Use `--no-cache` to verify moves or externally changed mail.
 - For busy Mail use `--timeout 180` before the command. This also controls the
@@ -208,7 +209,36 @@ is left in place, never silently lost. Use it mainly for messages already in
 Trash. On My Mac messages cannot be expunged via AppleScript and are rejected.
 Do NOT use raw osascript for this; maily is the guard-safe path. For emptying a
 whole Trash, Mail's own Empty Trash (or the account's "remove after delete"
-settings) is the reliable route, not this command.
+settings) is the reliable route, not this command. For a reliable selective
+alternative, see Flag-based hard delete below.
+
+## Flag-based hard delete (reliable; manual purge in Mail.app)
+
+`hard-delete` is fragile (~1/8 success). The reliable permanent-delete path is
+flag-and-purge: the `flagged status` setter is reliable (verified 9/9 refs in
+an IMAP Trash plus 3/3 flag/unflag cycles, 2026-12-28), never triggers
+expunge, and is fully reversible — a pure marker the user purges manually.
+
+```bash
+# 1. Freeze the selection (same filters as `messages`; uncached, all pages):
+maily preview-flag -a ACCOUNT_ID -m Trash --sender spammer.example > flag-plan.json
+# 2. Flag every frozen reference in bounded verified batches:
+maily --json apply-flag-plan flag-plan.json --batch-size 50
+# 3. Audit what is marked (the flag survives being in Trash):
+maily --json messages -a ACCOUNT_ID -m Trash --flagged --fields id,subject,flagged
+# 4. Undo a mistaken flagging in bulk:
+maily --json apply-flag-plan flag-plan.json --unflagged
+```
+
+Then the user purges in Mail.app: open Trash, type `flag` in the search field
+and pick "Message is flagged" (German UI: "Meldung ist markiert"), Cmd+A,
+Delete — Mail permanently deletes Trash messages after confirmation. Same plan
+rails as bulk moves: frozen RFC Message-ID references verified immediately
+before each write, bounded batches (default 50, range 1–100), stop on first
+failure, never retry. Flag changes are idempotent, so reapplying the plan
+after an uncertain stop is safe. Caveat: flagged messages also appear in
+Mail's built-in Flagged/Markiert smart mailbox; purge from Trash unless every
+flagged message really lives in Trash.
 
 ## Notes
 
