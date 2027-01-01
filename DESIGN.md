@@ -24,8 +24,9 @@ for cleanup. Top-level AppleScript handlers remain outside the timeout block.
 Writes invalidate cached metadata even on errors and are never automatically
 retried: a transport failure can occur after a mutation has completed.
 
-The scope is text bodies and metadata. Attachments, rich HTML rendering,
-HTTP serving, and direct IMAP/SMTP access are outside this implementation.
+The scope is text bodies, metadata, and received attachments. Rich HTML
+rendering, uploading attachments to outgoing mail, HTTP serving, and direct
+IMAP/SMTP access are outside this implementation.
 Mail's local cache, Automation permissions, account configuration, and network
 state determine availability. Acceptance by Mail does not confirm delivery or
 server synchronization.
@@ -123,6 +124,27 @@ was, never silently lost. Only IMAP accounts are supported; On My Mac messages
 cannot be expunged through AppleScript at all. The reliable selective
 alternative is bulk flagging plus a manual purge in Mail.app; see flag plans
 below.
+
+## Attachments
+
+Received attachments are exposed through Mail's `mail attachment` class.
+`read` and `attachments` report per-attachment metadata (`name`, `file_size`,
+`downloaded`, `id`); `save_attachments` / `attachments --out` writes files to
+a directory via AppleScript's standard `save … in (POSIX file …)` command
+(verified 2027-01-01 against Mail 26 on macOS 27.3). Mail's `MIME type`
+property is in the dictionary but raises -10000 at runtime, so it is not
+exposed.
+
+Saving is a two-pass operation: a metadata pass plans the target paths, then
+a save pass matches attachments by their unique `id` so a list that changed
+in between is reported, never silently mis-saved. Attachment names come from
+remote senders and are reduced to single filename components (directory
+components stripped, traversal/empty names rejected) and deduplicated within
+one save (`name`, `name-2.ext`, …). Mail's save overwrites an existing file
+at a target path. Saving writes local files but is not a Mail write: the
+metadata cache stays valid and no retry warning applies. If any attachment
+fails (for example one that is not downloaded), the call raises and names the
+files already written. Attaching files to outgoing mail is not implemented.
 
 ## Fixed trash plans
 

@@ -1,4 +1,5 @@
 """Public synchronous API. Results are JSON-compatible dictionaries."""
+import os
 import re
 import time
 import unicodedata
@@ -65,6 +66,30 @@ def is_system_mailbox_path(path):
     """Bracketed pseudo-folders ([Gmail], [Imap], [Archive], [Spam], ...) are system mailboxes."""
     first = unquote(path.split("/", 1)[0]) if path else ""
     return first.startswith("[")
+
+
+def attachment_filename(name):
+    """Reduce an attachment name to one safe filename component.
+
+    Mail attachment names come from remote senders and must never steer the
+    save location: directory components are stripped and traversal/empty
+    names are rejected.
+    """
+    if not isinstance(name, str) or "\x00" in name:
+        raise ValueError("Attachment name must be a string without NUL characters")
+    base = name.rsplit("/", 1)[-1]
+    if not base or base in (".", ".."):
+        raise ValueError(f"Attachment name is not usable as a filename: {name!r}")
+    return base
+
+
+# Property reads verified against Mail 26 (macOS 27.3) on 2027-01-01: name,
+# file size, downloaded and id work; `MIME type` raises -10000 despite being
+# in Mail.sdef, so it is deliberately absent from attachment metadata.
+ATTACHMENT_ROW_SCRIPT = '''set attRows to {}
+repeat with a in (mail attachments of m)
+set end of attRows to {name of a, file size of a, downloaded of a, id of a}
+end repeat'''
 
 
 def normalized_subject(value):
@@ -308,6 +333,10 @@ return my jsonOutput(rows)
         key = ["candidates-v1", account, mailbox, filters, setup, coarse_offset, fetch_size]
         return self._query(key, script)
 
+    @staticmethod
+    def _attachment_rows(rows):
+        return [dict(zip(("name", "file_size", "downloaded", "id"), row)) for row in rows]
+
     def read(self, account, mailbox, message_id):
         account, mailbox = resolve_mailbox(account, mailbox)
         script = self._target(account, mailbox, message_id) + '''tell application "Mail"
@@ -315,11 +344,121 @@ set rowData to my messageRow(m)
 set bodyText to content of m
 set tos to address of every to recipient of m
 set ccs to address of every cc recipient of m
+''' + ATTACHMENT_ROW_SCRIPT + '''
 end tell
-return my jsonOutput({rowData, bodyText, tos, ccs})
+return my jsonOutput({rowData, bodyText, tos, ccs, attRows})
 '''
-        row, body, to, cc = self.transport.run(script)
-        return dict(self._message(row, account, mailbox), body=body, to=to, cc=cc)
+        row, body, to, cc, atts = self.transport.run(script)
+        return dict(self._message(row, account, mailbox), body=body, to=to, cc=cc,
+                    attachments=self._attachment_rows(atts))
+
+    def attachments(self, account, mailbox, message_id):
+        """Attachment metadata for one message: name, file_size, downloaded, id.
+
+        Uncached, like read. Saving content is a separate operation
+        (save_attachments); MIME type is not exposed (Mail's property is broken).
+        """
+        script = (self._target(account, mailbox, message_id) + 'tell application "Mail"\n'
+                  + ATTACHMENT_ROW_SCRIPT + '\nend tell\nreturn my jsonOutput(attRows)\n')
+        return self._attachment_rows(self.transport.run(script))
+
+    def save_attachments(self, account, mailbox, message_id, directory, *, names=None):
+        """Save a message's attachments (or only those matching names) into directory.
+
+        Target names are reduced to single filename components (attachment
+        names come from remote senders) and deduplicated within one save
+        (name, name-2.ext, ...). Mail's save overwrites an existing file at a
+        target path. Attachment ids join the metadata pass to the save pass,
+        so an attachment that disappears in between is reported, never
+        silently skipped. Saving writes local files but is not a Mail write:
+        cached metadata stays valid and no retry warning applies.
+
+        Returns {"directory": ..., "saved": [{name, path, size, id}]}; raises
+        MailError listing every failure (with the files already saved) if any
+        attachment could not be saved.
+        """
+        if not isinstance(directory, str) or not directory.strip():
+            raise ValueError("A nonempty directory is required")
+        if names is not None:
+            if isinstance(names, str) or not isinstance(names, (list, tuple)) or any(
+                    not isinstance(n, str) or not n for n in names):
+                raise ValueError("names must be a list of nonempty strings")
+            names = list(names)
+        rows = self.attachments(account, mailbox, message_id)
+        selected = rows
+        if names:
+            selected = []
+            for name in names:
+                matches = [row for row in rows if row["name"] == name]
+                if not matches:
+                    raise ValueError(f"No attachment named {name!r} on this message")
+                selected.extend(matches)
+        directory = os.path.abspath(os.path.expanduser(directory))
+        os.makedirs(directory, exist_ok=True)
+        used = set()
+        plan = []
+        for row in selected:
+            base = attachment_filename(row["name"])
+            stem, ext = os.path.splitext(base)
+            candidate, attempt = base, 2
+            while candidate in used:
+                candidate = f"{stem}-{attempt}{ext}"
+                attempt += 1
+            used.add(candidate)
+            plan.append((row["id"], os.path.join(directory, candidate), row))
+        script = self._target(account, mailbox, message_id)
+        script += "set idList to {" + ", ".join(q(str(pid)) for pid, _, _ in plan) + "}\n"
+        script += "set pathList to {" + ", ".join(q(path) for _, path, _ in plan) + "}\n"
+        script += '''set savedRows to {}
+tell application "Mail"
+repeat with a in (mail attachments of m)
+set aid to id of a
+set hit to 0
+repeat with j from 1 to (count of idList)
+if aid is item j of idList then
+set hit to j
+exit repeat
+end if
+end repeat
+if hit is not 0 then
+set fpath to item hit of pathList
+try
+save a in (POSIX file fpath)
+set end of savedRows to {aid, "saved", fpath}
+on error e number errnum
+set end of savedRows to {aid, "error", (e as text)}
+end try
+end if
+end repeat
+end tell
+return my jsonOutput(savedRows)
+'''
+        results = self.transport.run(script)
+        if not isinstance(results, list):
+            results = []
+        by_id = {str(row[0]): row for row in results if isinstance(row, list) and len(row) == 3}
+        saved, failed = [], []
+        for pid, path, row in plan:
+            hit = by_id.get(str(pid))
+            if hit is None:
+                detail = "attachment not found on the message"
+            elif hit[1] != "saved":
+                detail = str(hit[2])
+            elif not os.path.exists(path):
+                detail = "file missing after save"
+            else:
+                detail = None
+            if detail:
+                failed.append({"name": row["name"], "error": detail})
+                continue
+            saved.append({"name": row["name"], "path": path,
+                          "size": os.path.getsize(path), "id": str(pid)})
+        if failed:
+            done = ", ".join(item["path"] for item in saved)
+            raise MailError("Attachment save incomplete: " + "; ".join(
+                f"{item['name']}: {item['error']}" for item in failed)
+                + (f"; already saved: {done}" if done else ""))
+        return {"directory": directory, "saved": saved}
 
     @staticmethod
     def message_reference(row):

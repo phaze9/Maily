@@ -6,8 +6,9 @@ fzf/bat selection follow memo's approach. Maily never reads Mail's databases
 and needs no IMAP/SMTP credentials.
 
 Implemented features include account and nested mailbox discovery, bounded
-message listing and search, text-body reading, moving and deleting messages,
-setting read and flagged status, and sending plain-text mail. Both the CLI and Python API
+message listing and search, text-body reading, attachment listing and saving
+to disk, moving and deleting messages, setting read and flagged status, and
+sending plain-text mail. Both the CLI and Python API
 use the same Mail.app integration. See [DESIGN.md](DESIGN.md) for the architecture
 and memo reference.
 
@@ -48,7 +49,8 @@ Writes are never retried automatically.
 | `accounts` | List account IDs, names, email addresses, and enabled status |
 | `mailboxes` | Recursively list mailbox paths, unread counts, and stable IDs (bracketed pseudo-folders like `[Gmail]`/`[Imap]` hidden by default; `--include-system` to include) |
 | `messages` | List or search one mailbox with filters and pagination |
-| `read` | Fetch one message's text body and To/CC recipients |
+| `read` | Fetch one message's text body, To/CC recipients, and attachment metadata |
+| `attachments` | List a message's attachments, or save them into a directory with `--out` |
 | `mark-read` | Set read or unread status |
 | `flag` | Set or clear flagged status |
 | `move` | Move to a mailbox in the same or another account |
@@ -80,6 +82,8 @@ maily --json --no-cache messages -a ACCOUNT_ID -m INBOX --sender galaxus --all -
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
   --after 2026-12-01 --before 2027-01-01 --unread
 maily --json read -a ACCOUNT_ID -m INBOX 123
+maily --json attachments -a ACCOUNT_ID -m INBOX 123
+maily --json attachments -a ACCOUNT_ID -m INBOX 123 --out ~/Downloads/invoice
 maily --json mark-read -a ACCOUNT_ID -m INBOX 123 --unread
 maily --json flag -a ACCOUNT_ID -m INBOX 123 --unflagged
 maily --json move -a ACCOUNT_ID -m INBOX 123 --destination Archive
@@ -185,6 +189,10 @@ try:
     if rows:
         message = mail.read(account_id, mailbox, rows[0])
         print(message['body'])
+        for att in message['attachments']:
+            print(att['name'], att['file_size'], att['downloaded'])
+        # mail.save_attachments(account_id, mailbox, rows[0], '~/Downloads/invoice')
+        # mail.attachments(account_id, mailbox, rows[0])  # metadata only
 except MailError as exc:
     print(f'Mail access failed: {exc}')
 
@@ -217,7 +225,8 @@ rather than returning a partial successful result. Strict mode is the default;
 | `accounts` | Array of `{id, name, emails, enabled}` |
 | `mailboxes` | Array of `{id, account, path, unread}` |
 | `messages` | Array of `{id, message_id, subject, sender, received, read, flagged, account, mailbox}` |
-| `read` | One message dictionary, adding `body`, `to`, and `cc` |
+| `read` | One message dictionary, adding `body`, `to`, `cc`, and `attachments` |
+| `attachments` | Array of `{name, file_size, downloaded, id}`; with `--out`: `{directory, saved}` where each saved entry is `{name, path, size, id}` |
 | `mark-read` | `{id, read}` |
 | `flag` | `{id, flagged}` |
 | `move` | `{moved, destination_account, destination}` |
@@ -246,9 +255,12 @@ email-address strings.
 - Mailbox enumeration includes nested mailboxes. Smart/unified mailbox
   behavior depends on what Mail exposes to AppleScript; select concrete
   account mailboxes for predictable results.
-- Text bodies only; attachment upload/download and rich HTML rendering are
-  unsupported. Content availability depends on Mail's local cache and network
-  access. See [DESIGN.md](DESIGN.md) for architecture and implementation details.
+- Text bodies only; rich HTML rendering and attaching files to outgoing mail
+  are unsupported. Received attachments are listed by `read`/`attachments`
+  and saved with `attachments --out`; content availability depends on Mail's
+  local cache and network access. Attachment MIME types are not exposed
+  (Mail's AppleScript `MIME type` property is broken). See
+  [DESIGN.md](DESIGN.md) for architecture and implementation details.
 
 ## Verification
 

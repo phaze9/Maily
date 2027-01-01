@@ -87,7 +87,9 @@ Mail app. For server-side IMAP/SMTP access use the himalaya skill instead.
   Drop `message_id` only when the row will not feed `--reference-file`.
 - Writes invalidate the cache but may fail AFTER a write took effect — inspect Mail
   before retrying sends, moves or deletes. Maily never auto-retries writes.
-- Text bodies only; attachments/rich HTML are not supported.
+- Text bodies only; rich HTML rendering and attaching files to outgoing mail
+  are not supported. Received attachments are listed by `read`/`attachments`
+  and saved with `attachments --out`.
 
 ## Common operations
 
@@ -101,12 +103,33 @@ maily --json --no-cache --timeout 180 messages -a ACCOUNT_ID -m INBOX --sender g
 maily --json messages -a ACCOUNT_ID -m INBOX --subject invoice --sender example.com \
   --after 2026-12-01 --before 2027-01-01 --unread
 maily --json read -a ACCOUNT_ID -m INBOX 123
+maily --json attachments -a ACCOUNT_ID -m INBOX 123
 maily --json mark-read -a ACCOUNT_ID -m INBOX 123 --unread
 maily --json flag -a ACCOUNT_ID -m INBOX 123 --unflagged
 maily --json move -a ACCOUNT_ID -m INBOX 123 --destination Archive
 maily --json delete -a ACCOUNT_ID -m INBOX 123
 maily clear-cache
 ```
+
+## Attachments (list and save received files)
+
+`read` includes attachment metadata (`name`, `file_size`, `downloaded`, `id`).
+The `attachments` command lists it or saves files to a directory:
+
+```bash
+maily --json attachments -a ACCOUNT_ID -m INBOX 123
+maily --json attachments -a ACCOUNT_ID -m INBOX 123 --out ~/Downloads/invoice
+maily --json attachments -a ACCOUNT_ID -m INBOX 123 --out DIR --name 'report.pdf'
+```
+
+`--out` creates the directory if missing and may be combined with repeatable
+`--name` (exact names) to save a subset; `--name` requires `--out`. Filenames
+are reduced to single components (no path traversal) and deduplicated
+(`name`, `name-2.ext`); Mail overwrites an existing file at a target path.
+Attachments that are not downloaded may fail to save — the error names every
+failure plus the files already written. MIME types are not exposed (Mail's
+AppleScript property is broken). Python: `mail.attachments(...)` and
+`mail.save_attachments(..., directory, names=[...])`.
 
 ## Sending (explicit, immediate — no confirmation)
 

@@ -36,6 +36,10 @@ def output(ctx, value):
             click.echo("  ".join(f"{k}={str(v).replace(chr(10), ' ')}" for k, v in row.items()))
     elif "body" in value:
         click.echo(f"Subject: {value['subject']}\nFrom: {value['sender']}\nTo: {', '.join(value['to'])}\n\n{value['body']}")
+        atts = value.get("attachments") or []
+        if atts:
+            click.echo("\nAttachments: " + ", ".join(
+                f"{a['name']} ({a['file_size']} bytes)" for a in atts))
     else:
         click.echo(json.dumps(value, ensure_ascii=False, indent=2))
 
@@ -153,6 +157,36 @@ def read(ctx, **kwargs):
             raise ValueError("Reference file must contain a message object")
     require_account(kwargs.get("account"), kwargs["mailbox"])
     output(ctx, ctx.obj["mail"].read(**kwargs))
+
+
+@cli.command()
+@location
+@click.argument("message_id", required=False, type=click.IntRange(1))
+@click.option("--reference-file", type=click.File("r", encoding="utf-8"), help="JSON message object/reference; verifies identity before acting.")
+@click.option("--out", "directory", default=None, help="Save attachments into this directory (created if missing). Omit to list attachment metadata only.")
+@click.option("--name", "names", multiple=True, help="Only this exact attachment name; repeatable. Requires --out.")
+@click.pass_context
+@guarded
+def attachments(ctx, **kwargs):
+    """List a message's attachments, or save them to a directory."""
+    directory = kwargs.pop("directory")
+    names = kwargs.pop("names")
+    reference_file = kwargs.pop("reference_file")
+    if (kwargs["message_id"] is None) == (reference_file is None):
+        raise ValueError("Specify exactly one integer ID or --reference-file")
+    if reference_file is not None:
+        kwargs["message_id"] = json.load(reference_file)
+        if not isinstance(kwargs["message_id"], dict):
+            raise ValueError("Reference file must contain a message object")
+    require_account(kwargs.get("account"), kwargs["mailbox"])
+    if names and directory is None:
+        raise ValueError("--name requires --out")
+    if directory is None:
+        output(ctx, ctx.obj["mail"].attachments(**kwargs))
+    else:
+        output(ctx, ctx.obj["mail"].save_attachments(
+            kwargs["account"], kwargs["mailbox"], kwargs["message_id"], directory,
+            names=list(names) or None))
 
 
 @cli.command("mark-read")

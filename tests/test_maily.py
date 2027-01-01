@@ -27,6 +27,20 @@ class Fake:
         return self.response
 
 
+class SeqFake:
+    """Returns scripted responses in order and records every script."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.scripts = []
+
+    def run(self, script):
+        self.scripts.append(script)
+        if not self.responses:
+            raise AssertionError("unexpected extra transport call")
+        return self.responses.pop(0)
+
+
 class PagedFake:
     """Returns successive coarse pages, then an empty page."""
 
@@ -573,7 +587,7 @@ class Tests(unittest.TestCase):
         self.assertIn('resolveBox("a", {"INBOX"})', fake.scripts[0])
 
     def test_read_and_move_accept_mailbox_id(self):
-        fake = Fake([ROW, 'Body', [], []])
+        fake = Fake([ROW, 'Body', [], [], []])
         mail = Mail(cache=False, transport=fake)
         msg = mail.read(None, 'mbox:a:INBOX', 123)
         self.assertEqual(msg['account'], 'a')
@@ -633,6 +647,86 @@ class Tests(unittest.TestCase):
             self.assertIn('error', json.loads(result.output))
             send.assert_not_called()
 
+    def test_read_includes_attachment_metadata(self):
+        atts = [['a.png', 1143, True, '2'], ['b.pdf', 99, False, '3']]
+        fake = Fake([ROW, 'Body', ['to@example.test'], [], atts])
+        msg = Mail(cache=False, transport=fake).read('a', 'INBOX', 123)
+        self.assertEqual(msg['attachments'], [
+            {'name': 'a.png', 'file_size': 1143, 'downloaded': True, 'id': '2'},
+            {'name': 'b.pdf', 'file_size': 99, 'downloaded': False, 'id': '3'}])
+
+    def test_attachments_listing_and_save(self):
+        meta = [['a.png', 1143, True, '2'], ['b.pdf', 99, False, '3']]
+        # Three transport responses: explicit listing, then save's metadata + save passes.
+        fake = SeqFake([list(meta), list(meta), [['2', 'saved', ''], ['3', 'saved', '']]])
+        mail = Mail(cache=False, transport=fake)
+        rows = mail.attachments('a', 'INBOX', 123)
+        self.assertEqual(rows[0], {'name': 'a.png', 'file_size': 1143, 'downloaded': True, 'id': '2'})
+        self.assertIn('mail attachments of m', fake.scripts[0])
+        self.assertNotIn('MIME type', fake.scripts[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'a.png').write_bytes(b'0123456789')
+            Path(tmp, 'b.pdf').write_bytes(b'abc')
+            result = mail.save_attachments('a', 'INBOX', 123, tmp)
+            self.assertEqual(result['directory'], tmp)
+            self.assertEqual([s['name'] for s in result['saved']], ['a.png', 'b.pdf'])
+            self.assertEqual(result['saved'][0]['size'], 10)
+            self.assertIn('save a in (POSIX file', fake.scripts[2])
+            self.assertIn('"2"', fake.scripts[2])
+            # --name filters; an unmatched name fails before any save script
+            fake2 = SeqFake([list(meta)])
+            with self.assertRaises(ValueError):
+                Mail(cache=False, transport=fake2).save_attachments(
+                    'a', 'INBOX', 123, tmp, names=['nope.png'])
+            self.assertEqual(len(fake2.scripts), 1)
+            # traversal-shaped names are reduced to one filename component
+            fake3 = SeqFake([[['../../evil.png', 5, True, '1']], [['1', 'saved', '']]])
+            with tempfile.TemporaryDirectory() as tmp2:
+                Path(tmp2, 'evil.png').write_bytes(b'x')
+                result = Mail(cache=False, transport=fake3).save_attachments(
+                    'a', 'INBOX', 123, tmp2, names=['../../evil.png'])
+                self.assertEqual(result['saved'][0]['path'], str(Path(tmp2, 'evil.png')))
+            # duplicate names are deduplicated within one save
+            fake4 = SeqFake([[['x.png', 1, True, '1'], ['x.png', 2, True, '2']],
+                             [['1', 'saved', ''], ['2', 'saved', '']]])
+            with tempfile.TemporaryDirectory() as tmp3:
+                Path(tmp3, 'x.png').write_bytes(b'a')
+                Path(tmp3, 'x-2.png').write_bytes(b'bb')
+                result = Mail(cache=False, transport=fake4).save_attachments('a', 'INBOX', 123, tmp3)
+                self.assertEqual([s['path'] for s in result['saved']],
+                                 [str(Path(tmp3, 'x.png')), str(Path(tmp3, 'x-2.png'))])
+            # a failed attachment raises and names the files already saved
+            fake5 = SeqFake([list(meta), [['2', 'error', 'not downloaded'], ['3', 'saved', '']]])
+            with self.assertRaises(MailError) as caught:
+                Mail(cache=False, transport=fake5).save_attachments('a', 'INBOX', 123, tmp)
+            self.assertIn('a.png', str(caught.exception))
+            self.assertIn('not downloaded', str(caught.exception))
+            self.assertIn('b.pdf', str(caught.exception))
+            # validation
+            for bad_dir in ('', '   '):
+                with self.assertRaises(ValueError):
+                    mail.save_attachments('a', 'INBOX', 123, bad_dir)
+            for bad_names in ('a.png', [''], [3]):
+                with self.assertRaises(ValueError):
+                    mail.save_attachments('a', 'INBOX', 123, tmp, names=bad_names)
+
+    def test_attachment_cli_listing_and_save(self):
+        with patch.object(Mail, 'attachments', return_value=[]) as listing:
+            result = CliRunner().invoke(cli, ['--json', 'attachments', '-a', 'a', '-m', 'INBOX', '123'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            listing.assert_called_once_with(account='a', mailbox='INBOX', message_id=123)
+        with patch.object(Mail, 'save_attachments', return_value={'directory': '/x', 'saved': []}) as saving:
+            result = CliRunner().invoke(cli, ['--json', 'attachments', '-a', 'a', '-m', 'INBOX', '123',
+                                              '--out', '/tmp/maily-att', '--name', 'a.png'])
+            self.assertEqual(result.exit_code, 0, result.output)
+            saving.assert_called_once_with('a', 'INBOX', 123, '/tmp/maily-att', names=['a.png'])
+        with patch.object(Mail, 'attachments') as listing:
+            result = CliRunner().invoke(cli, ['--json', 'attachments', '-a', 'a', '-m', 'INBOX', '123',
+                                              '--name', 'a.png'])
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn('error', json.loads(result.output))
+            listing.assert_not_called()
+
     @unittest.skipUnless(sys.platform == 'darwin', 'AppleScript compiler requires macOS')
     def test_all_scripts_compile_without_executing(self):
         fake = Fake([])
@@ -642,7 +736,7 @@ class Tests(unittest.TestCase):
             mail.mailboxes(account)
         mail.messages('a', 'INBOX')
         mail.messages('a', 'INBOX', subject='"\\\n', sender='x', after='2026-01-01', before='2027-01-01', unread=True)
-        fake.response = [ROW, 'Body', [], []]
+        fake.response = [ROW, 'Body', [], [], []]
         mail.read('a', 'INBOX', 123)
         mail.mark_read('a', 'INBOX', 123, False)
         mail.flag('a', 'INBOX', 123)
@@ -664,6 +758,16 @@ class Tests(unittest.TestCase):
         mail.apply_flag_plan(dict(version=1, messages=[ref]), flagged=False, batch_size=1)
         fake.response = [True]
         mail.send(to=['a@example.test'], cc=['b@example.test'], bcc=['c@example.test'], sender='me@example.test', subject='"\\\n', body='Hello\n世界')
+        fake.response = [['a.png', 10, True, '1']]
+        mail.attachments('a', 'INBOX', 123)
+        with tempfile.TemporaryDirectory() as attmp:
+            Path(attmp, 'a.png').write_bytes(b'x')
+            seq = SeqFake([[['a.png', 10, True, '1']],
+                           [['1', 'saved', str(Path(attmp, 'a.png'))]]])
+            Mail(cache=False, transport=seq).save_attachments('a', 'INBOX', 123, attmp)
+            for index, script in enumerate(seq.scripts):
+                result = subprocess.run(['osacompile', '-o', f'{attmp}/att{index}.scpt', '-'], input=timed_script(script, 60), text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, f'Attachment script {index}: {result.stderr}')
         with tempfile.TemporaryDirectory() as tmp:
             for index, script in enumerate(fake.scripts):
                 result = subprocess.run(['osacompile', '-o', f'{tmp}/{index}.scpt', '-'], input=timed_script(script, 60), text=True, capture_output=True)
