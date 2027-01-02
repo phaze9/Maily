@@ -11,7 +11,22 @@ from pathlib import Path
 import click
 
 from .api import Mail, MailError
+from .calendar import Calendar, parse_local_dt
 from .cache import Cache
+
+
+def resolve_organizer(calendar_ref, organizer):
+    """Explicit organizer wins; otherwise an email-shaped calendar name is used."""
+    if organizer:
+        return organizer
+    if "@" in calendar_ref and " " not in calendar_ref:
+        return calendar_ref
+    raise ValueError("--organizer is required: the calendar reference is not an email address")
+
+
+INVITE_NOTE = ("Attach the .ics to an email to the attendees; recipients can accept it "
+               "into their own calendar. Maily cannot send attachments via AppleScript "
+               "on current macOS, so delivery is staged for you.")
 
 
 def guarded(fn):
@@ -70,7 +85,8 @@ def fields_option():
 @click.pass_context
 def cli(ctx, as_json, no_cache, timeout):
     """Local Mac Mail access via AppleScript. Global options precede commands."""
-    ctx.obj = {"mail": Mail(cache=not no_cache, timeout=timeout), "json": as_json}
+    ctx.obj = {"mail": Mail(cache=not no_cache, timeout=timeout),
+               "calendar": Calendar(timeout=timeout), "json": as_json}
 
 
 @cli.command()
@@ -382,6 +398,71 @@ def send(ctx, body, body_file, **kwargs):
     if (body is None) == (body_file is None):
         raise ValueError("Specify exactly one of --body and --body-file")
     output(ctx, ctx.obj["mail"].send(body=body if body is not None else body_file.read(), **kwargs))
+
+
+@cli.command()
+@click.pass_context
+@guarded
+def calendars(ctx):
+    """List Calendar.app calendars (name, writable)."""
+    output(ctx, ctx.obj["calendar"].calendars())
+
+
+@cli.command("create-event")
+@click.option("--calendar", required=True, help="Calendar name (from calendars output).")
+@click.option("--summary", required=True)
+@click.option("--start", required=True, help="Local start time, YYYY-MM-DD[ T]HH:MM[:SS].")
+@click.option("--end", required=True, help="Local end time, same format; must be after --start.")
+@click.option("--description")
+@click.option("--location")
+@click.option("--organizer", help="Invitation organizer email; defaults to the calendar name when it is an email address.")
+@click.option("--attendee", multiple=True, help="Attendee email; repeatable. With --attendee, a METHOD:REQUEST .ics invitation is staged (see invitation output).")
+@click.option("--out-dir", help="Directory for staged .ics invitations (default: ~/Library/Application Support/maily/invites).")
+@click.pass_context
+@guarded
+def create_event(ctx, calendar, summary, start, end, description, location, organizer, attendee, out_dir):
+    """Create a Calendar.app event, verified by read-back; stage .ics invitations when --attendee is given."""
+    cal = ctx.obj["calendar"]
+    start_dt = parse_local_dt(start)
+    end_dt = parse_local_dt(end)
+    org = resolve_organizer(calendar, organizer) if attendee else None
+    result = cal.create_event(calendar, summary, start_dt, end_dt,
+                              description=description, location=location)
+    if attendee:
+        path = cal.stage_invitation(result, attendee, org, out_dir=out_dir)
+        result["invitation"] = {"ics_path": str(path), "organizer": org,
+                                "attendees": list(attendee), "note": INVITE_NOTE}
+    output(ctx, result)
+
+
+@cli.command("invite")
+@click.option("--calendar", required=True, help="Calendar name (from calendars output).")
+@click.option("--event", required=True, help="Event uid from create-event output.")
+@click.option("--organizer", help="Invitation organizer email; defaults to the calendar name when it is an email address.")
+@click.option("--attendee", multiple=True, required=True, help="Attendee email; repeatable.")
+@click.option("--out-dir", help="Directory for staged .ics invitations (default: ~/Library/Application Support/maily/invites).")
+@click.pass_context
+@guarded
+def invite(ctx, calendar, event, organizer, attendee, out_dir):
+    """Stage a METHOD:REQUEST .ics invitation for an existing event (by uid); never writes to Calendar."""
+    cal = ctx.obj["calendar"]
+    ev = cal.get_event(calendar, event)
+    org = resolve_organizer(calendar, organizer)
+    path = cal.stage_invitation(ev, attendee, org, out_dir=out_dir, sequence=ev["sequence"])
+    output(ctx, {"uid": ev["uid"], "summary": ev["summary"], "start": ev["start"], "end": ev["end"],
+                 "invitation": {"ics_path": str(path), "organizer": org,
+                                "attendees": list(attendee), "sequence": ev["sequence"],
+                                "note": INVITE_NOTE}})
+
+
+@cli.command("delete-event")
+@click.option("--calendar", required=True, help="Calendar name (from calendars output).")
+@click.option("--event", required=True, help="Event uid from create-event output.")
+@click.pass_context
+@guarded
+def delete_event(ctx, calendar, event):
+    """Delete one event by uid. Maily cannot undo this; the result only means Calendar accepted the delete."""
+    output(ctx, ctx.obj["calendar"].delete_event(calendar, event))
 
 
 @cli.command("clear-cache")

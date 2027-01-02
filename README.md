@@ -57,6 +57,10 @@ Writes are never retried automatically.
 | `delete` | Delete one message like Mail's Delete key; success does not guarantee removal — verify |
 | `hard-delete` | Attempt to permanently delete one message (IMAP only); `permanent: true` only when its removal is confirmed |
 | `send` | Send a plain-text message immediately |
+| `calendars` | List Calendar.app calendars (name, writable) |
+| `create-event` | Create a Calendar.app event, verified by read-back; `--attendee` stages a METHOD:REQUEST .ics invitation |
+| `invite` | Stage a METHOD:REQUEST .ics invitation for an existing event (by uid) |
+| `delete-event` | Delete one event by uid, verified by re-read |
 | `pick` | Select a message with fzf and read it |
 | `clear-cache` | Remove cached metadata |
 | `trash-by-sender` | Preview a fixed JSON trash plan without writing |
@@ -407,3 +411,53 @@ is retried. Unlike moves, flag changes are idempotent, so reapplying the plan
 after an uncertain stop is safe. `preview-flag` accepts the same subject,
 sender, date, unread, flagged and strict/loose filters as `messages`; without
 filters it selects the whole mailbox.
+
+## Calendar events and invitations
+
+Maily also creates Calendar.app events and stages attendee invitations
+through Calendar's AppleScript dictionary (verified 2027-01-01 against
+macOS 27.3.1 / Calendar 27.0):
+
+```sh
+maily --json calendars
+maily --json create-event --calendar ivo.sele@gmail.com \
+  --summary 'Project sync' --start '2027-01-02 15:00' --end '2027-01-02 16:00'
+# With attendees, a METHOD:REQUEST .ics invitation is staged:
+maily --json create-event --calendar ivo.sele@gmail.com \
+  --summary 'Project sync' --start '2027-01-02 15:00' --end '2027-01-02 16:00' \
+  --attendee colleague@example.com --attendee another@example.com
+# Invitation for an existing event (uid from create-event output):
+maily --json invite --calendar ivo.sele@gmail.com --event UID --attendee colleague@example.com
+maily --json delete-event --calendar ivo.sele@gmail.com --event UID
+```
+
+- `--calendar` takes a calendar name (from `calendars`; Calendar exposes no
+  identifier property, so identifiers are not listed — identifiers from
+  other tools such as apple-calendar-cli are still accepted). Times are
+  local (`YYYY-MM-DD[ T]HH:MM[:SS]`).
+- `verified: true` means the event was read back from Calendar and
+  re-resolved by uid (summary and start/end matched). `delete-event`
+  reports `verified` after a scoped re-read; it cannot be undone.
+- Attendee invitations are staged `.ics` files (default
+  `~/Library/Application Support/maily/invites`, override with `--out-dir`):
+  Calendar's AppleScript `attendee` element is read-only on current macOS,
+  and Mail cannot attach files via AppleScript, so Maily cannot send the
+  invitation for you — attach the staged `.ics` to a mail to the attendees
+  (e.g. `maily send` then attach manually, or any mail client). The
+  organizer is `--organizer`, or the calendar name when it is an email
+  address; otherwise the command fails before creating anything.
+- The returned `uid` resolves in Maily's calendar commands and in
+  EventKit-based tools (it also appears under a different UUID in some
+  EventKit listings for synced calendars; both forms resolve in Calendar's
+  dictionary).
+- Calendar.app can stop responding to AppleEvents (-1712) after bursts of
+  activity; the error message says to quit and reopen Calendar.app. As with
+  Mail writes, a timed-out calendar write may have completed — verify before
+  retrying; Maily never retries calendar writes automatically.
+- Python: `from maily import Calendar` — `calendars()`, `create_event(...)`,
+  `get_event(calendar, uid)`, `delete_event(calendar, uid)`,
+  `stage_invitation(event, attendees, organizer, out_dir=None, sequence=0)`.
+
+For listing and searching events on large calendars, EventKit-based tools
+such as the apple-calendar-cli skill are the better read path; Maily's
+calendar commands cover creation, verified deletion, and invitation staging.

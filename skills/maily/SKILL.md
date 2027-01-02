@@ -25,7 +25,8 @@ checkout shim: `bin/maily`). Use the venv binary directly if needed:
 
 Use when the user asks to search, read, list, move, delete, permanently
 delete (hard-delete), flag, mark-read, or send mail through the local macOS
-Mail app. For server-side IMAP/SMTP access use the himalaya skill instead.
+Mail app, or to create Calendar.app events and invite attendees. For
+server-side IMAP/SMTP access use the himalaya skill instead.
 
 ## Prerequisites
 
@@ -262,6 +263,45 @@ failure, never retry. Flag changes are idempotent, so reapplying the plan
 after an uncertain stop is safe. Caveat: flagged messages also appear in
 Mail's built-in Flagged/Markiert smart mailbox; purge from Trash unless every
 flagged message really lives in Trash.
+
+## Calendar events and invitations
+
+```bash
+maily --json calendars
+maily --json create-event --calendar ivo.sele@gmail.com \
+  --summary 'Project sync' --start '2027-01-02 15:00' --end '2027-01-02 16:00'
+maily --json create-event --calendar ivo.sele@gmail.com \
+  --summary 'Project sync' --start '2027-01-02 15:00' --end '2027-01-02 16:00' \
+  --attendee colleague@example.com          # also stages a METHOD:REQUEST .ics
+maily --json invite --calendar ivo.sele@gmail.com --event UID \
+  --attendee colleague@example.com          # invitation for an existing event
+maily --json delete-event --calendar ivo.sele@gmail.com --event UID
+```
+
+- `--calendar` takes a calendar name from `calendars` (Calendar exposes no
+  identifier property; identifiers from apple-calendar-cli are still
+  accepted). Times are local `YYYY-MM-DD[ T]HH:MM[:SS]`.
+- `verified: true` = read-back plus scoped re-resolution by uid matched
+  (summary, start, end). Deletes cannot be undone and are verified by
+  scoped re-read.
+- Attendee invitations are staged `.ics` files, never sent: Calendar's
+  AppleScript `attendee` element is read-only on current macOS (documented
+  `make new attendee` silently no-ops) and Mail cannot attach files via
+  AppleScript (-1700 on every variant). Tell the user to attach the staged
+  file manually; default directory
+  `~/Library/Application Support/maily/invites` (`--out-dir` overrides).
+  Organizer comes from `--organizer` or an email-shaped calendar name;
+  otherwise the command fails before creating anything.
+- The returned `uid` works in Maily's calendar commands and resolves in
+  EventKit tools too (synced calendars may also list the event under a
+  different EventKit UUID; both forms resolve in Calendar's dictionary).
+- Calendar.app can wedge on AppleEvents (-1712 on every store query while
+  `get version` stays instant), even mid-session after healthy use. Quit and
+  reopen Calendar.app; the error hint says so. A timed-out calendar write may
+  have completed — verify before retrying; Maily never retries automatically.
+- For listing/searching events on large calendars, prefer the
+  apple-calendar-cli skill (EventKit); Maily covers creation, verified
+  deletion, and invitation staging.
 
 ## Notes
 

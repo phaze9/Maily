@@ -10,6 +10,10 @@ for changes, verification status, and follow-up work.
 - `src/maily/api.py`: public `Mail` API, mailbox addressing, search, message
   targeting, read/status/move/delete/hard-delete/send operations, trash
   plans, and flag plans.
+- `src/maily/calendar.py`: Calendar.app event creation, scoped lookup and
+  deletion, and invitation staging (see Calendar section below).
+- `src/maily/ics.py`: dependency-free RFC 5545 generator for METHOD:REQUEST
+  invitation files (escaping, 75-octet folding, CRLF).
 - `src/maily/bridge.py`: AppleScript helpers and `osascript -` subprocess
   transport; Foundation JSON serialization preserves arbitrary message text.
   Scripts are passed on stdin without shell interpolation.
@@ -17,6 +21,8 @@ for changes, verification status, and follow-up work.
 - `src/maily/cli.py`: Click interface and optional fzf/bat selection.
 - `bin/maily`: checkout shim; installed entry point is `maily.cli:cli`.
 - `tests/test_maily.py`: unit tests and macOS compilation of generated scripts.
+- `tests/test_calendar.py`: calendar/ICS tests, including osacompile
+  compilation of every generated Calendar script.
 
 Each operation generates one AppleScript invocation. The public API defaults
 to a 180-second AppleEvent timeout; the subprocess deadline adds five seconds
@@ -24,9 +30,10 @@ for cleanup. Top-level AppleScript handlers remain outside the timeout block.
 Writes invalidate cached metadata even on errors and are never automatically
 retried: a transport failure can occur after a mutation has completed.
 
-The scope is text bodies, metadata, and received attachments. Rich HTML
-rendering, uploading attachments to outgoing mail, HTTP serving, and direct
-IMAP/SMTP access are outside this implementation.
+The scope is text bodies, metadata, and received attachments, plus Calendar
+event creation and invitation staging (below). Rich HTML rendering,
+uploading attachments to outgoing mail, HTTP serving, and direct IMAP/SMTP
+access are outside this implementation.
 Mail's local cache, Automation permissions, account configuration, and network
 state determine availability. Acceptance by Mail does not confirm delivery or
 server synchronization.
@@ -208,6 +215,50 @@ so reapplying a plan after an uncertain stop is safe. The flag is a durable
 marker for a manual purge in Mail.app: unlike the `deleted status` mark used
 by hard delete, setting it never triggers expunge and was observed reliable
 (9/9 references in an IMAP Trash, 2026-12-28).
+
+## Calendar events and invitations
+
+`calendar.py` talks to Calendar.app through the same bridge transport: one
+`osascript -` invocation per operation, Foundation JSON output, the shared
+180-second AppleEvent timeout plus five seconds, and the same no-retry rule
+for writes. `ics.py` renders METHOD:REQUEST invitations (RFC 5545 text
+escaping, 75-octet line folding, CRLF) with no dependencies.
+
+Verified 2027-01-01 on macOS 27.3.1 / Calendar 27.0 against a Google CalDAV
+calendar:
+
+- Calendar's `attendee` element is read-only in practice. The documented
+  `make new attendee ... with properties {email:...}` silently no-ops
+  (attendee count stays 0) and the undocumented bare form raises "Can't make
+  or move that element into that container." Invitations therefore never use
+  Calendar's attendee API: `create-event --attendee` and `invite` stage a
+  METHOD:REQUEST `.ics` file instead (default
+  `~/Library/Application Support/maily/invites`, `--out-dir` overrides).
+  The organizer is `--organizer`, or the calendar name when it is an email
+  address; otherwise the call fails before any write.
+- Automatic invitation delivery is not possible with the available tools:
+  Mail's AppleScript `attachment` class is a legacy stub (every attachment
+  variant raises -1700) and Mail has no `.ics` document type handler, so
+  staged files are attached manually.
+- Event lookup by `event id` only works scoped to a calendar. Unscoped
+  lookups under `tell application "Calendar"` raise -1728 on synced
+  (CalDAV) calendars, while the same lookup inside
+  `tell application "Calendar"` + `tell <calendar>` resolves. Both the uid
+  returned by `make` and the EventKit event UUID resolve when scoped; all
+  lookups, deletions, and verifications are scoped accordingly.
+- Calendars expose no `identifier` or `calendar identifier` property term
+  (parse error -2753); `calendars` reports name and writable only.
+  `calendar id <ref>` still accepts an identifier as a reference form.
+- `create-event` verification reads summary/start/end back from the created
+  reference and re-resolves the event by uid in a scoped lookup;
+  `delete-event` verifies with a scoped re-read after deletion. Both were
+  observed returning true on the Google calendar.
+- Calendar.app can wedge on AppleEvents: every store query times out with
+  -1712 while `get version` stays instant. Observed twice on 2027-01-01,
+  including mid-session after healthy operation; quitting and reopening
+  Calendar.app clears it. The -1712 error hint says so. As with Mail writes,
+  a timed-out calendar write can complete after the timeout — verify before
+  retrying; Maily never retries automatically.
 
 ## Reference approach
 

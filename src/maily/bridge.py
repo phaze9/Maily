@@ -132,7 +132,7 @@ end messageRow
 '''
 
 
-def timed_script(script, timeout):
+def timed_script(script, timeout, prelude=PRELUDE):
     # Top-level handlers must remain outside the executable timeout block.
     # Split only at top-level handler definitions (e.g. `on foo(...)`), not
     # at `on error` clauses inside try blocks, which are part of the main script.
@@ -143,7 +143,7 @@ def timed_script(script, timeout):
         separator = "\n"
     else:
         main, separator, handlers = script, "\n", ""
-    return (PRELUDE + f"\nwith timeout of {math.ceil(timeout)} seconds\n" + main
+    return (prelude + f"\nwith timeout of {math.ceil(timeout)} seconds\n" + main
             + "\nend timeout\n" + separator + handlers)
 
 
