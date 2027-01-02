@@ -88,8 +88,9 @@ server-side IMAP/SMTP access use the himalaya skill instead.
   Drop `message_id` only when the row will not feed `--reference-file`.
 - Writes invalidate the cache but may fail AFTER a write took effect — inspect Mail
   before retrying sends, moves or deletes. Maily never auto-retries writes.
-- Text bodies only; rich HTML rendering and attaching files to outgoing mail
-  are not supported. Received attachments are listed by `read`/`attachments`
+- Text bodies only; rich HTML rendering is not supported. Outgoing attachments
+  work with `send --attach FILE` (repeatable); each path must be an existing
+  file. Received attachments are listed by `read`/`attachments`
   and saved with `attachments --out`.
 
 ## Common operations
@@ -138,7 +139,11 @@ AppleScript property is broken). Python: `mail.attachments(...)` and
 maily --json send --to recipient@example.com --subject 'Hello' --body 'Message text'
 maily --json send --to recipient@example.com --cc copy@example.com \
   --sender me@example.com --subject 'Report' --body-file report.txt
+maily --json send --to recipient@example.com --subject 'Invoice' --body 'See attached' \
+  --attach invoice.pdf --attach notes.txt
 # --body-file - reads stdin. Repeat --to/--cc/--bcc for multiple recipients.
+# --attach FILE adds an attachment; repeatable. Each path must be an existing
+# file (validated before anything is written); the attachment keeps the file's name.
 ```
 
 `{"accepted": true}` means Mail accepted the send request, not delivery.
@@ -284,11 +289,12 @@ maily --json delete-event --calendar ivo.sele@gmail.com --event UID
 - `verified: true` = read-back plus scoped re-resolution by uid matched
   (summary, start, end). Deletes cannot be undone and are verified by
   scoped re-read.
-- Attendee invitations are staged `.ics` files, never sent: Calendar's
+- Attendee invitations are staged `.ics` files, never auto-sent: Calendar's
   AppleScript `attendee` element is read-only on current macOS (documented
-  `make new attendee` silently no-ops) and Mail cannot attach files via
-  AppleScript (-1700 on every variant). Tell the user to attach the staged
-  file manually; default directory
+  `make new attendee` silently no-ops). To deliver a staged invitation,
+  attach it with `send --attach` (verified 2027-01-02: the `.ics` arrives as
+  a real MIME part, byte-identical); recipients can accept it into their own
+  calendar. Default directory
   `~/Library/Application Support/maily/invites` (`--out-dir` overrides).
   Organizer comes from `--organizer` or an email-shaped calendar name;
   otherwise the command fails before creating anything.

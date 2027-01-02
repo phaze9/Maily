@@ -4,6 +4,7 @@ import re
 import time
 import unicodedata
 from datetime import date, datetime
+from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .bridge import AppleScript, MailError, literal as q
@@ -876,14 +877,38 @@ end tell
                 time.sleep(1.0)
         return None
 
-    def send(self, *, to, subject, body, sender=None, cc=(), bcc=()):
-        """Explicitly send via Mail. True means Mail accepted, not delivered."""
+    def send(self, *, to, subject, body, sender=None, cc=(), bcc=(), attachments=()):
+        """Explicitly send via Mail. True means Mail accepted, not delivered.
+
+        Each attachment path must be an existing file (validated before any
+        write). Attachments are made into the message's rich text content via
+        `make new attachment ... at end of content`; verified 2027-01-02 that
+        the received copy carries a real MIME part with the file's original
+        name and byte size (byte-identical round trip).
+        """
         if isinstance(to, str) or isinstance(cc, str) or isinstance(bcc, str):
             raise ValueError("Recipients must be lists of addresses")
         to, cc, bcc = list(to), list(cc), list(bcc)
         if not to or any(not isinstance(a, str) or not a.strip() or '\n' in a or '\r' in a for a in to + cc + bcc):
             raise ValueError("At least one To address and nonempty single-line recipients are required")
-        script = f'''tell application "Mail"
+        if isinstance(attachments, (str, bytes)):
+            raise ValueError("Attachments must be a list of file paths")
+        attach_paths = []
+        for path in attachments:
+            if not isinstance(path, str) or not path.strip() or '\n' in path or '\r' in path:
+                raise ValueError("Attachment paths must be nonempty single-line strings")
+            resolved = Path(path).expanduser().resolve()
+            if not resolved.is_file():
+                raise ValueError(f"Attachment is not an existing file: {path}")
+            attach_paths.append(str(resolved))
+        # A bare path literal inside POSIX file (...) is silently dropped by
+        # Mail on send: the message is accepted (send returns true) but never
+        # delivered -- A/B verified 2027-01-02 (same script delivers with the
+        # path in a variable, vanishes with the path as an inline literal).
+        # Assign each path to a variable first, then reference the variable.
+        attach_vars = [f"mailyAttach{i + 1}" for i in range(len(attach_paths))]
+        script = "".join(f"set {var} to {q(path)}\n" for var, path in zip(attach_vars, attach_paths))
+        script += f'''tell application "Mail"
 set outgoing to make new outgoing message with properties {{subject:{q(subject)}, content:{q(body)}, visible:false}}
 '''
         if sender:
@@ -891,6 +916,8 @@ set outgoing to make new outgoing message with properties {{subject:{q(subject)}
         for kind, addresses in (("to", to), ("cc", cc), ("bcc", bcc)):
             for address in addresses:
                 script += f'tell outgoing to make new {kind} recipient at end of {kind} recipients with properties {{address:{q(address)}}}\n'
+        for var in attach_vars:
+            script += f'make new attachment with properties {{file name:(POSIX file {var})}} at end of content of outgoing\n'
         script += 'set accepted to send outgoing\nend tell\nreturn my jsonOutput({accepted})'
         accepted = self._write(script)[0]
         if not accepted:

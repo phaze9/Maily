@@ -30,9 +30,9 @@ for cleanup. Top-level AppleScript handlers remain outside the timeout block.
 Writes invalidate cached metadata even on errors and are never automatically
 retried: a transport failure can occur after a mutation has completed.
 
-The scope is text bodies, metadata, and received attachments, plus Calendar
-event creation and invitation staging (below). Rich HTML rendering,
-uploading attachments to outgoing mail, HTTP serving, and direct IMAP/SMTP
+The scope is text bodies, metadata, received attachments, and sending
+outgoing mail with attachments, plus Calendar event creation and invitation
+staging (below). Rich HTML rendering, HTTP serving, and direct IMAP/SMTP
 access are outside this implementation.
 Mail's local cache, Automation permissions, account configuration, and network
 state determine availability. Acceptance by Mail does not confirm delivery or
@@ -236,10 +236,15 @@ calendar:
   `~/Library/Application Support/maily/invites`, `--out-dir` overrides).
   The organizer is `--organizer`, or the calendar name when it is an email
   address; otherwise the call fails before any write.
-- Automatic invitation delivery is not possible with the available tools:
-  Mail's AppleScript `attachment` class is a legacy stub (every attachment
-  variant raises -1700) and Mail has no `.ics` document type handler, so
-  staged files are attached manually.
+- Outgoing attachments are delivered through Mail's rich-text content route:
+  `make new attachment with properties {file name:(POSIX file …)} at end of
+  content of outgoing`. Verified 2027-01-02: a `.ics` invitation and a text
+  file both arrive as real MIME parts with the original name and byte size
+  (byte-identical round trip). One trap, found by A/B testing: a bare path
+  literal inside `POSIX file (…)` makes Mail accept the send yet silently
+  discard the message, so each path is assigned to a variable first.
+  `create-event`/`invite` still stage the `.ics` instead of sending it;
+  deliver it with `send --attach`.
 - Event lookup by `event id` only works scoped to a calendar. Unscoped
   lookups under `tell application "Calendar"` raise -1728 on synced
   (CalDAV) calendars, while the same lookup inside

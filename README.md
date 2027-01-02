@@ -8,7 +8,7 @@ and needs no IMAP/SMTP credentials.
 Implemented features include account and nested mailbox discovery, bounded
 message listing and search, text-body reading, attachment listing and saving
 to disk, moving and deleting messages, setting read and flagged status, and
-sending plain-text mail. Both the CLI and Python API
+sending plain-text mail with file attachments. Both the CLI and Python API
 use the same Mail.app integration. See [DESIGN.md](DESIGN.md) for the architecture
 and memo reference.
 
@@ -56,7 +56,7 @@ Writes are never retried automatically.
 | `move` | Move to a mailbox in the same or another account |
 | `delete` | Delete one message like Mail's Delete key; success does not guarantee removal — verify |
 | `hard-delete` | Attempt to permanently delete one message (IMAP only); `permanent: true` only when its removal is confirmed |
-| `send` | Send a plain-text message immediately |
+| `send` | Send a plain-text message immediately; `--attach FILE` adds an attachment (repeatable) |
 | `calendars` | List Calendar.app calendars (name, writable) |
 | `create-event` | Create a Calendar.app event, verified by read-back; `--attendee` stages a METHOD:REQUEST .ics invitation |
 | `invite` | Stage a METHOD:REQUEST .ics invitation for an existing event (by uid) |
@@ -259,8 +259,8 @@ email-address strings.
 - Mailbox enumeration includes nested mailboxes. Smart/unified mailbox
   behavior depends on what Mail exposes to AppleScript; select concrete
   account mailboxes for predictable results.
-- Text bodies only; rich HTML rendering and attaching files to outgoing mail
-  are unsupported. Received attachments are listed by `read`/`attachments`
+- Text bodies only; rich HTML rendering is unsupported. Outgoing attachments
+  work with `send --attach FILE` (repeatable). Received attachments are listed by `read`/`attachments`
   and saved with `attachments --out`; content availability depends on Mail's
   local cache and network access. Attachment MIME types are not exposed
   (Mail's AppleScript `MIME type` property is broken). See
@@ -441,9 +441,10 @@ maily --json delete-event --calendar ivo.sele@gmail.com --event UID
 - Attendee invitations are staged `.ics` files (default
   `~/Library/Application Support/maily/invites`, override with `--out-dir`):
   Calendar's AppleScript `attendee` element is read-only on current macOS,
-  and Mail cannot attach files via AppleScript, so Maily cannot send the
-  invitation for you — attach the staged `.ics` to a mail to the attendees
-  (e.g. `maily send` then attach manually, or any mail client). The
+  so invitations are never auto-sent. To deliver one, attach the staged
+  `.ics` to a mail to the attendees with `maily send --attach` (verified
+  2027-01-02: the `.ics` arrives as a real MIME part, byte-identical);
+  recipients can accept it into their own calendar. The
   organizer is `--organizer`, or the calendar name when it is an email
   address; otherwise the command fails before creating anything.
 - The returned `uid` resolves in Maily's calendar commands and in

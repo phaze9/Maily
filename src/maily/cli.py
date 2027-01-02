@@ -24,9 +24,9 @@ def resolve_organizer(calendar_ref, organizer):
     raise ValueError("--organizer is required: the calendar reference is not an email address")
 
 
-INVITE_NOTE = ("Attach the .ics to an email to the attendees; recipients can accept it "
-               "into their own calendar. Maily cannot send attachments via AppleScript "
-               "on current macOS, so delivery is staged for you.")
+INVITE_NOTE = ("Attach the .ics to an email to the attendees (`maily send --attach` delivers it); "
+               "recipients can accept it into their own calendar. Delivery is staged because "
+               "create-event never sends mail on your behalf.")
 
 
 def guarded(fn):
@@ -391,6 +391,9 @@ def apply_trash_plan(ctx, plan_file):
 @click.option("--subject", required=True)
 @click.option("--body", help="Plain text body; mutually exclusive with --body-file.")
 @click.option("--body-file", type=click.File("r", encoding="utf-8"), help="UTF-8 file, or - for stdin.")
+@click.option("--attach", "attachments", multiple=True,
+              help="File to attach; repeatable. Paths are validated before anything is written; "
+                   "the attachment keeps the file's name.")
 @click.pass_context
 @guarded
 def send(ctx, body, body_file, **kwargs):

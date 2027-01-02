@@ -635,6 +635,52 @@ class Tests(unittest.TestCase):
             mail.send(to=['a@example.test'], subject='s', body='b')
         self.assertEqual(len(fake.scripts), 1)
 
+    def test_send_with_attachments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = Path(tmp) / "one.txt"
+            one.write_text("one")
+            two = Path(tmp) / "two.bin"
+            two.write_bytes(b"\x00\x01")
+            fake = Fake([True])
+            mail = Mail(cache=False, transport=fake)
+            result = mail.send(to=['a@example.test'], subject='s', body='b',
+                               attachments=[str(one), str(two)])
+            self.assertEqual(result, {'accepted': True})
+            script = fake.scripts[0]
+            self.assertEqual(script.count('make new attachment'), 2)
+            # Paths are assigned to variables; a bare literal inside POSIX file
+            # is silently dropped by Mail on send (regression found 2027-01-02).
+            self.assertIn(f'set mailyAttach1 to "{one.resolve()}"', script)
+            self.assertIn(f'set mailyAttach2 to "{two.resolve()}"', script)
+            self.assertIn('file name:(POSIX file mailyAttach1)', script)
+            self.assertIn('file name:(POSIX file mailyAttach2)', script)
+            self.assertNotIn('POSIX file "', script)
+            # Attachment must be made before the outgoing message is sent.
+            self.assertLess(script.index('make new attachment'),
+                            script.index('set accepted to send outgoing'))
+
+    def test_send_attachment_validation_fails_before_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.txt")
+            directory = str(Path(tmp))
+            fake = Fake([True])
+            mail = Mail(cache=False, transport=fake)
+            for bad in (missing, directory, "", "a\nb.txt", 42):
+                with self.assertRaises(ValueError):
+                    mail.send(to=['a@example.test'], subject='s', body='b', attachments=[bad])
+            with self.assertRaises(ValueError):
+                mail.send(to=['a@example.test'], subject='s', body='b', attachments=missing)
+            self.assertEqual(fake.scripts, [])
+
+    def test_cli_send_attach_passthrough(self):
+        runner = CliRunner()
+        with patch.object(Mail, 'send', return_value={'accepted': True}) as send:
+            result = runner.invoke(cli, ['--json', 'send', '--to', 'a@example.test', '--subject', 's',
+                                         '--body', 'b', '--attach', '/tmp/one.txt', '--attach', '/tmp/two.txt'])
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(json.loads(result.output), {'accepted': True})
+        self.assertEqual(send.call_args.kwargs['attachments'], ('/tmp/one.txt', '/tmp/two.txt'))
+
     def test_cli_json_and_send_validation(self):
         runner = CliRunner()
         with patch.object(Mail, 'accounts', return_value=[{'id': 'a'}]):
